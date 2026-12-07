@@ -73,9 +73,7 @@ func (c *CloudflareOriginCAConfig) ProvisionOrLoadCert(hostnames []string) (*tls
 	if c.ZoneID == "" {
 		return nil, fmt.Errorf("cloudflare_origin_ca: zone_id is required")
 	}
-	log.Infof("cloudflare_origin_ca: zone_id=%s...%s token=%s...%s hostnames=%v key_type=%s validity=%d",
-		c.ZoneID[:min(6, len(c.ZoneID))], c.ZoneID[max(0, len(c.ZoneID)-4):],
-		c.APIToken[:min(8, len(c.APIToken))], c.APIToken[max(0, len(c.APIToken)-4):],
+	log.Infof("cloudflare_origin_ca: hostnames=%v key_type=%s validity=%d",
 		hostnames, c.KeyType, c.ValidityDays)
 
 	// Resolve cache dir with confdir substitution

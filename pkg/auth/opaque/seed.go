@@ -9,8 +9,8 @@ package opaque
 //   * loaded from operator-controlled config or env, NOT derived
 //     from a default
 //
-// Same workflow as TOTP encryption key: env var wins, config falls
-// back, generate-and-warn-loud on first boot if neither is present.
+// Resolve from the environment, then the configuration file. A fresh
+// installation can provision both values with hula opaque-seed-update.
 
 import (
 	"crypto/rand"
@@ -40,11 +40,10 @@ const EnvAKESecret = "HULA_OPAQUE_AKE_SECRET"
 //
 //  1. Env var (operator-pinned).
 //  2. Provided base64-encoded value (typically from yaml config).
-//  3. Generate fresh + log a one-time WRN with the values so the
-//     operator can pin them.
+//  3. Generate temporary material and log provisioning instructions.
 //
 // Pass empty strings for cfgSeed/cfgAKE when the operator hasn't
-// pinned them in yaml (relies on env or generate-and-log path).
+// pinned them in YAML.
 //
 // Generated values are random per process start; operators MUST
 // pin them in env or config for the server to be useful — without
@@ -60,9 +59,7 @@ func LoadOrGenerate(cfgSeed, cfgAKE string) (seed []byte, akePriv *ecc.Scalar, a
 	if seed == nil {
 		seed = cfg.GenerateOPRFSeed()
 		source = "generated"
-		seedLog.Warnf("OPAQUE oprf seed not configured — generated a fresh one. " +
-			"PIN IT to %s or config.opaque.oprf_seed before relying on registrations:", EnvOPRFSeed)
-		seedLog.Warnf("  %s=%s", EnvOPRFSeed, base64.RawURLEncoding.EncodeToString(seed))
+		seedLog.Warnf("OPAQUE is using a temporary OPRF seed. Provision stable keys with hula opaque-seed-update before registering accounts.")
 	}
 	seedLog.Infof("oprf-seed source=%s len=%d", source, len(seed))
 
@@ -84,9 +81,7 @@ func LoadOrGenerate(cfgSeed, cfgAKE string) (seed []byte, akePriv *ecc.Scalar, a
 			return nil, nil, nil, err
 		}
 		akeSource = "generated"
-		seedLog.Warnf("OPAQUE ake secret not configured — generated a fresh keypair. " +
-			"PIN IT to %s or config.opaque.ake_secret to keep records valid across restarts:", EnvAKESecret)
-		seedLog.Warnf("  %s=%s", EnvAKESecret, base64.RawURLEncoding.EncodeToString(akePriv.Encode()))
+		seedLog.Warnf("OPAQUE is using a temporary AKE keypair. Provision stable keys with hula opaque-seed-update before registering accounts.")
 	}
 	seedLog.Infof("ake-keypair source=%s pub-len=%d", akeSource, len(akePubBytes))
 	return seed, akePriv, akePubBytes, nil

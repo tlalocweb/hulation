@@ -1117,9 +1117,7 @@ type Config struct {
 	// FCM — Firebase Cloud Messaging creds for Android push. Same
 	// optionality as APNS.
 	FCM *FCMConfig `yaml:"fcm,omitempty"`
-	// OPAQUE — PAKE configuration. Optional; when unset hula
-	// generates fresh seed + AKE keypair on first boot and logs
-	// them so the operator can pin them.
+	// OPAQUE configures local password authentication and its keys.
 	OPAQUE *OPAQUEConfig `yaml:"opaque,omitempty"`
 	// Team — Raft cluster identity and membership. Optional;
 	// solo deployments can omit the whole block and hula
@@ -1388,8 +1386,6 @@ func LoadConfig(filename string) (*Config, error) {
 		cfg.DBConfig.Username = SubstConfVarsLogErrorf(cfg.DBConfig.Username, map[string]string{"confdir": confDir}, "dbconfig.user")
 		cfg.DBConfig.Password = SubstConfVarsLogErrorf(cfg.DBConfig.Password, map[string]string{"confdir": confDir}, "dbconfig.pass")
 		cfg.DBConfig.Host = SubstConfVarsLogErrorf(cfg.DBConfig.Host, map[string]string{"confdir": confDir}, "dbconfig.host")
-
-		log.Debugf("config: db %+v", *cfg.DBConfig)
 	}
 
 	// Registry credential substitution

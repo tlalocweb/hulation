@@ -330,10 +330,18 @@ admin:
   totp_required: false            # optional
 ```
 
-The `admin` user is the break-glass account: always present, authenticates
-via username + argon2id password, and receives admin privileges. TOTP is
-enforceable via `admin.totp_required: true` and enrolled via the
-`AuthService.TotpSetup` RPC (or the legacy `/api/auth/totp/setup`).
+The built-in administrator signs in with OPAQUE. For a new installation, add
+empty `opaque.oprf_seed` and `opaque.ake_secret` fields to the protected config
+file. Run `hula opaque-seed-update -c /path/to/config.yaml` as the config owner,
+then start Hula and register the password with `hulactl set-password`. Hula
+preserves the config file mode when writing the keys. Keep the configuration
+and its backups readable only by the service and its operator. Existing
+password records depend on both keys.
+
+Set `admin.totp_required: true` to require TOTP. Enroll it through
+`AuthService.TotpSetup` or the legacy `/api/auth/totp/setup` endpoint.
+Deployments where an upstream handles sign-in can set `opaque.disabled: true`
+and restart Hula to disable its local password login and registration.
 
 ### SSO via OIDC (Google / GitHub / Microsoft)
 

@@ -268,24 +268,7 @@ func preloadFastSubsystems(ctx context.Context, conf *config.Config) error {
 	}
 	notifier.SetGlobal(composite)
 
-	// OPAQUE PAKE — replaces plaintext password exchange for admin
-	// + internal-provider logins.
-	{
-		var opaqueSeedCfg, opaqueAKECfg string
-		if conf.OPAQUE != nil {
-			opaqueSeedCfg = conf.OPAQUE.OPRFSeed
-			opaqueAKECfg = conf.OPAQUE.AKESecret
-		}
-		seed, akePriv, akePub, err := opaque.LoadOrGenerate(opaqueSeedCfg, opaqueAKECfg)
-		if err != nil {
-			log.Warnf("OPAQUE: key material init failed: %s — OPAQUE login + register will be unavailable", err.Error())
-		} else if osrv, err := opaque.New(seed, akePriv, akePub); err != nil {
-			log.Warnf("OPAQUE: server init failed: %s", err.Error())
-		} else {
-			opaque.SetGlobal(osrv)
-			log.Infof("OPAQUE: %s", osrv.Suite())
-		}
-	}
+	configureOpaque(conf)
 
 	// Realtime pub/sub hub.
 	realtime.SetGlobal(realtime.New())
@@ -335,6 +318,35 @@ func preloadFastSubsystems(ctx context.Context, conf *config.Config) error {
 	}
 
 	return nil
+}
+
+func configureOpaque(conf *config.Config) {
+	opaque.SetGlobal(nil)
+	if conf.DBDisabled() {
+		return
+	}
+
+	settings := conf.OPAQUE
+	if settings == nil {
+		settings = &config.OPAQUEConfig{}
+	}
+	if settings.Disabled {
+		log.Infof("OPAQUE: local password authentication disabled")
+		return
+	}
+
+	seed, akePriv, akePub, err := opaque.LoadOrGenerate(settings.OPRFSeed, settings.AKESecret)
+	if err != nil {
+		log.Warnf("OPAQUE: key material init failed: %s", err.Error())
+		return
+	}
+	osrv, err := opaque.New(seed, akePriv, akePub)
+	if err != nil {
+		log.Warnf("OPAQUE: server init failed: %s", err.Error())
+		return
+	}
+	opaque.SetGlobal(osrv)
+	log.Infof("OPAQUE: %s", osrv.Suite())
 }
 
 // preloadSlowSubsystems runs in a goroutine AFTER the listener opens.
