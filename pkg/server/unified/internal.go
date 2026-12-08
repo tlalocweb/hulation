@@ -42,6 +42,9 @@ func (s *Server) EnableInternalChannel(teamCAPool *x509.CertPool, leaf *tls.Cert
 	if s == nil {
 		return fmt.Errorf("nil server")
 	}
+	if s.originProxySocket != "" {
+		return fmt.Errorf("the origin proxy socket cannot serve the internal TLS channel")
+	}
 	if teamCAPool == nil {
 		return fmt.Errorf("teamCAPool is required")
 	}

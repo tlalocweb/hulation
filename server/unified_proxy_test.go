@@ -14,6 +14,28 @@ import (
 	"github.com/tlalocweb/hulation/config"
 )
 
+func TestAuthenticatedOriginProxyHeaders(t *testing.T) {
+	req := httptest.NewRequest(http.MethodGet, "http://cloud.mitosu.io/api", nil)
+	req.Header.Set("CF-Connecting-IP", "192.0.2.30")
+	req.Header.Set("X-Real-IP", "192.0.2.10")
+	req.Header.Set("X-Forwarded-For", "192.0.2.99")
+	req.Header.Set("X-Forwarded-Proto", "http")
+	proxy := newProxy(&url.URL{Scheme: "http", Host: "localhost"}, func(r *http.Request) string {
+		return privateProxyIP(r, nil, true)
+	}, true)
+	duplicate := req.Clone(req.Context())
+	duplicate.Header.Add("CF-Connecting-IP", "192.0.2.35")
+	proxy.Director(req)
+	proxy.Director(duplicate)
+	if req.Header.Get("X-Forwarded-Proto") != "https" || req.Header.Get("X-Forwarded-For") != "192.0.2.30" ||
+		req.Header.Get("X-Forwarded-Host") != "cloud.mitosu.io" || req.Header.Get("CF-Connecting-IP") != "" {
+		t.Fatalf("unexpected origin headers: %v", req.Header)
+	}
+	if duplicate.Header.Get("X-Forwarded-For") != "192.0.2.10" {
+		t.Fatalf("did not fall back to the observed address: %v", duplicate.Header)
+	}
+}
+
 func TestUnixProxyPreservesPortalRequest(t *testing.T) {
 	dir, err := os.MkdirTemp("/tmp", "local-proxy-")
 	if err != nil {
@@ -43,7 +65,7 @@ func TestUnixProxyPreservesPortalRequest(t *testing.T) {
 
 	routes := compileProxyRoutes([]*config.Proxy{{
 		Target: "unix://" + socket, ByDomain: "portal.example.com", ByPath: "/oauth",
-	}}, nil)
+	}}, nil, false)
 	if len(routes) != 1 {
 		t.Fatalf("expected one Unix route, got %d", len(routes))
 	}
@@ -154,7 +176,7 @@ func TestCompileProxyRoutes(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			routes := compileProxyRoutes([]*config.Proxy{tc.in}, nil)
+			routes := compileProxyRoutes([]*config.Proxy{tc.in}, nil, false)
 			if len(routes) != tc.wantN {
 				t.Fatalf("got %d routes, want %d", len(routes), tc.wantN)
 			}
@@ -169,7 +191,7 @@ func TestCompileProxyRoutes(t *testing.T) {
 		})
 	}
 	// A nil entry is skipped without panicking.
-	if n := len(compileProxyRoutes([]*config.Proxy{nil}, nil)); n != 0 {
+	if n := len(compileProxyRoutes([]*config.Proxy{nil}, nil, false)); n != 0 {
 		t.Errorf("nil entry: got %d routes, want 0", n)
 	}
 }

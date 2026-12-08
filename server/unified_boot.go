@@ -95,7 +95,7 @@ func BootUnifiedServer(ctx context.Context, cfg *config.Config) (srv *unified.Se
 	// filename. Go via GetTLSCert (already parsed) and expose it through
 	// the caller-supplied GetCertificate path instead.
 	var staticCert *tls.Certificate
-	if cfg.HulaSSL != nil {
+	if cfg.OriginProxySocket == "" && cfg.HulaSSL != nil {
 		staticCert = cfg.HulaSSL.GetTLSCert()
 		// conftagz eagerly materializes HulaSSL.ACME with defaults, so
 		// the struct being non-nil doesn't mean ACME was actually
@@ -122,7 +122,7 @@ func BootUnifiedServer(ctx context.Context, cfg *config.Config) (srv *unified.Se
 			return staticCert, nil
 		}
 	}
-	if staticCert == nil && getCert == nil && cfg.HulaSSL != nil && cfg.HulaSSL.DevCA != nil && cfg.HulaSSL.DevCA.Enabled {
+	if cfg.OriginProxySocket == "" && staticCert == nil && getCert == nil && cfg.HulaSSL != nil && cfg.HulaSSL.DevCA != nil && cfg.HulaSSL.DevCA.Enabled {
 		// Opt-in local dev CA (Caddy "tls internal" style). Instead of a
 		// bare self-signed cert no client trusts, cache a local root CA
 		// and sign a per-host leaf on demand — every leaf chains to ONE
@@ -155,7 +155,7 @@ func BootUnifiedServer(ctx context.Context, cfg *config.Config) (srv *unified.Se
 			unifiedLog.Infof("dev CA install_trust is off (opt-in) — the root was NOT added to the OS trust store; run the command above to trust it")
 		}
 	}
-	if staticCert == nil && getCert == nil {
+	if cfg.OriginProxySocket == "" && staticCert == nil && getCert == nil {
 		// Fallback: no static cert AND no ACME manager AND no dev CA.
 		// Generate an in-memory self-signed cert for the admin listener.
 		// Matches the legacy Fiber behaviour and keeps local / dev / test
@@ -212,6 +212,7 @@ func BootUnifiedServer(ctx context.Context, cfg *config.Config) (srv *unified.Se
 
 	srv, err = unified.NewServer(&unified.Config{
 		Address:        addr,
+		OriginProxySocket: cfg.OriginProxySocket,
 		GetCertificate: getCert,
 		ACMETLSALPN:    acmeTLSALPN,
 		ClientCAs:      clientCAs,

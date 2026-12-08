@@ -1050,6 +1050,7 @@ type Config struct {
 	// Covers localhost, 127.0.0.1, ::1, and hula_host automatically.
 	// Supports cert/key files, ACME, or omit for auto self-signed.
 	HulaSSL    *SSLConfig                         `yaml:"hula_ssl,omitempty"`
+	OriginProxySocket string                      `yaml:"origin_proxy_socket,omitempty"`
 	Registries map[string]*backend.RegistryConfig `yaml:"registries,omitempty"`
 	BadActors  *BadActorConfig                    `yaml:"bad_actors,omitempty"`
 	// BackendLogs controls passthrough of backend container
@@ -1369,6 +1370,16 @@ func LoadConfig(filename string) (*Config, error) {
 	if err != nil {
 		return nil, fmt.Errorf("yaml parse: %s,", err.Error())
 	}
+	if cfg.OriginProxySocket != "" {
+		if !filepath.IsAbs(cfg.OriginProxySocket) || cfg.ListenOn != "" || cfg.HulaSSL != nil || cfg.SSL != nil {
+			return nil, fmt.Errorf("origin_proxy_socket requires an absolute path and exclusive listener configuration")
+		}
+		for _, server := range cfg.Servers {
+			if server != nil && (server.SSL != nil || server.ListenOn != "") {
+				return nil, fmt.Errorf("origin_proxy_socket supplies the listener for every configured host")
+			}
+		}
+	}
 
 	// A genuinely-missing dbconfig stays a fatal error. `dbconfig: disabled`
 	// is a VALID, explicit opt-out (no-DB mode): cfg.DBConfig is non-nil with
@@ -1403,6 +1414,14 @@ func LoadConfig(filename string) (*Config, error) {
 	err = conftagz.Process(nil, &cfg)
 	if err != nil {
 		return nil, fmt.Errorf("bad config: %s,", err.Error())
+	}
+	if cfg.OriginProxySocket != "" {
+		cfg.HulaSSL, cfg.SSL = nil, nil
+		for _, server := range cfg.Servers {
+			if server != nil {
+				server.SSL = nil
+			}
+		}
 	}
 
 	// DDNS load-time invariants (unknown provider, by_path-only proxy + ddns).

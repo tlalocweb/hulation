@@ -55,7 +55,7 @@ func TestCompileProxyRoutesRejectsGRPCWithoutDomain(t *testing.T) {
 		{Target: "http://127.0.0.1:9001", GRPC: true},                              // no by_domain: dropped
 		{Target: "http://127.0.0.1:9002", ByPath: "/x", GRPC: true},                // by_path only: dropped
 		{Target: "http://127.0.0.1:9003", ByDomain: "api.example.com", GRPC: true}, // kept
-	}, nil)
+	}, nil, false)
 	if len(routes) != 1 {
 		t.Fatalf("expected 1 compiled route, got %d", len(routes))
 	}
@@ -125,7 +125,7 @@ func TestCompileProxyRoutesRejectsMisleadingGRPCEntries(t *testing.T) {
 		{Target: "http://127.0.0.1:9002", ByDomain: "api.example.com", GRPC: true},                  // kept
 		{Target: "http://127.0.0.1:9003", ByDomain: "api.example.com", GRPC: true},                  // duplicate: dropped
 		{Target: "http://127.0.0.1:9004", ByDomain: "other.example.com", GRPC: true},                // different host: kept
-	}, nil)
+	}, nil, false)
 	if len(routes) != 2 {
 		t.Fatalf("expected 2 compiled routes, got %d: %+v", len(routes), routes)
 	}

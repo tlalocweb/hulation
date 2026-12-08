@@ -57,6 +57,7 @@ type Server struct {
 	httpServer             *http.Server
 	httpRedirectServer     *http.Server // HTTP server that redirects to HTTPS
 	address                string
+	originProxySocket      string
 	tlsCertFile            string
 	tlsKeyFile             string
 	logger                 *log.TaggedLogger
@@ -221,6 +222,9 @@ type Config struct {
 	// Address to bind the server (e.g., "0.0.0.0:8443")
 	Address string
 
+	// OriginProxySocket serves HTTP only on a dedicated Unix socket.
+	OriginProxySocket string
+
 	// TLS certificate file path (external/well-known CA)
 	TLSCertFile string
 
@@ -278,11 +282,14 @@ func NewServer(cfg *Config) (*Server, error) {
 	if cfg.Address == "" {
 		cfg.Address = "0.0.0.0:18443"
 	}
+	if cfg.OriginProxySocket != "" {
+		cfg.Address = cfg.OriginProxySocket
+	}
 
 	// Either static cert files OR a GetCertificate callback (or both) must
 	// be supplied. GetCertificate on its own is sufficient for ACME-style
 	// managers that issue certs on demand.
-	if (cfg.TLSCertFile == "" || cfg.TLSKeyFile == "") && cfg.GetCertificate == nil {
+	if cfg.OriginProxySocket == "" && (cfg.TLSCertFile == "" || cfg.TLSKeyFile == "") && cfg.GetCertificate == nil {
 		return nil, fmt.Errorf("TLS certificate and key files are required (or supply GetCertificate)")
 	}
 
@@ -334,6 +341,7 @@ func NewServer(cfg *Config) (*Server, error) {
 		grpcServer:     grpcServer,
 		gatewayMux:     gatewayMux,
 		address:        cfg.Address,
+		originProxySocket: cfg.OriginProxySocket,
 		tlsCertFile:    cfg.TLSCertFile,
 		tlsKeyFile:     cfg.TLSKeyFile,
 		logger:         unifiedLogger,
@@ -645,6 +653,9 @@ func (s *Server) grpcHandlerOrPassFunc() http.Handler {
 // Start begins serving HTTPS requests (both gRPC and REST)
 // Also handles HTTP requests by redirecting them to HTTPS (for Docker compatibility)
 func (s *Server) Start(ctx context.Context) error {
+	if s.originProxySocket != "" {
+		return s.startOriginProxySocket()
+	}
 	s.logger.Infof("Starting unified HTTPS server on %s", s.address)
 
 	// Bind to the port synchronously so we can return an error immediately if it fails
@@ -721,6 +732,9 @@ func (s *Server) GetAddress() string {
 // StartHTTPRedirect starts an HTTP server that redirects all requests to HTTPS
 // This is useful for Docker clients that try HTTP first on non-standard ports
 func (s *Server) StartHTTPRedirect(ctx context.Context, httpAddr string) error {
+	if s.originProxySocket != "" {
+		return fmt.Errorf("the origin proxy socket cannot serve a network redirect listener")
+	}
 	if httpAddr == "" {
 		return nil // No HTTP redirect configured
 	}
