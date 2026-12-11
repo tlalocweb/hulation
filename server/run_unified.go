@@ -77,9 +77,11 @@ func RunUnified(parentCtx context.Context, conf *config.Config) (exitcode int) {
 	ctx, cancel := context.WithCancel(parentCtx)
 	defer cancel()
 
-	if err := preloadFastSubsystems(ctx, conf); err != nil {
-		log.Errorf("RunUnified: fast preload failed: %s", err.Error())
-		return 1
+	if !conf.OriginProxyOnly {
+		if err := preloadFastSubsystems(ctx, conf); err != nil {
+			log.Errorf("RunUnified: fast preload failed: %s", err.Error())
+			return 1
+		}
 	}
 
 	srv, err := BootUnifiedServer(ctx, conf)
@@ -96,7 +98,9 @@ func RunUnified(parentCtx context.Context, conf *config.Config) (exitcode int) {
 	// Slow subsystems run in the background so the listener is
 	// already serving by the time they start. The goroutine attaches
 	// the badactor incident recorder once badactor.Init completes.
-	go preloadSlowSubsystems(ctx, conf, srv.SetIncidentRecorder)
+	if !conf.OriginProxyOnly {
+		go preloadSlowSubsystems(ctx, conf, srv.SetIncidentRecorder)
+	}
 
 	// SIGHUP → config reload. Installed unconditionally and BEFORE the wait
 	// below: Go's default disposition for SIGHUP is to terminate, so without a
@@ -128,7 +132,9 @@ func RunUnified(parentCtx context.Context, conf *config.Config) (exitcode int) {
 		// don't return — still attempt backend teardown
 	}
 	log.Infof("Unified server stopped")
-	stopDockerChildren()
+	if !conf.OriginProxyOnly {
+		stopDockerChildren()
+	}
 	return 0
 }
 

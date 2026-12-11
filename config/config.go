@@ -1051,6 +1051,7 @@ type Config struct {
 	// Supports cert/key files, ACME, or omit for auto self-signed.
 	HulaSSL    *SSLConfig                         `yaml:"hula_ssl,omitempty"`
 	OriginProxySocket string                      `yaml:"origin_proxy_socket,omitempty"`
+	OriginProxyOnly   bool                        `yaml:"origin_proxy_only,omitempty"`
 	Registries map[string]*backend.RegistryConfig `yaml:"registries,omitempty"`
 	BadActors  *BadActorConfig                    `yaml:"bad_actors,omitempty"`
 	// BackendLogs controls passthrough of backend container
@@ -1369,6 +1370,21 @@ func LoadConfig(filename string) (*Config, error) {
 	err = yaml.UnmarshalStrict(buf, &cfg)
 	if err != nil {
 		return nil, fmt.Errorf("yaml parse: %s,", err.Error())
+	}
+	if cfg.OriginProxyOnly {
+		var proxyConfig struct {
+			Enabled bool     `yaml:"origin_proxy_only"`
+			Socket  string   `yaml:"origin_proxy_socket"`
+			Routes  []*Proxy `yaml:"proxies"`
+		}
+		if err := yaml.UnmarshalStrict(buf, &proxyConfig); err != nil {
+			return nil, fmt.Errorf("origin proxy configuration: %w", err)
+		}
+		if !filepath.IsAbs(proxyConfig.Socket) || len(proxyConfig.Routes) == 0 {
+			return nil, fmt.Errorf("origin_proxy_only requires an absolute socket path and named upstream routes")
+		}
+		cfg.DBConfig = &DBConfig{Disabled: true}
+		return &cfg, nil
 	}
 	if cfg.OriginProxySocket != "" {
 		if !filepath.IsAbs(cfg.OriginProxySocket) || cfg.ListenOn != "" || cfg.HulaSSL != nil || cfg.SSL != nil {

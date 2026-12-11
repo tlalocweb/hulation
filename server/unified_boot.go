@@ -76,6 +76,9 @@ func BootUnifiedServer(ctx context.Context, cfg *config.Config) (srv *unified.Se
 	if cfg == nil {
 		return nil, fmt.Errorf("config is nil")
 	}
+	if cfg.OriginProxyOnly {
+		return bootOriginProxy(cfg)
+	}
 
 	// Resolve TLS material. Hula supports three modes on the unified
 	// listener:
