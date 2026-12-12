@@ -54,6 +54,11 @@ func (s *Server) EnableInternalChannel(teamCAPool *x509.CertPool, leaf *tls.Cert
 	if s.internalGRPC != nil {
 		return fmt.Errorf("internal channel already enabled")
 	}
+	if s.postQuantumTLS {
+		if err := ValidatePostQuantumCertificate(leaf); err != nil {
+			return fmt.Errorf("internal TLS identity: %w", err)
+		}
+	}
 
 	s.teamCAPool = teamCAPool
 	s.teamLeaf = leaf

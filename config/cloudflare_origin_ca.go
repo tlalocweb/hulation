@@ -67,6 +67,11 @@ func (c *CloudflareOriginCAConfig) ProvisionOrLoadCert(hostnames []string) (*tls
 	if len(hostnames) == 0 {
 		return nil, fmt.Errorf("cloudflare_origin_ca: no hostnames provided")
 	}
+	switch strings.ToLower(c.KeyType) {
+	case "", "ecdsa", "rsa":
+	default:
+		return nil, fmt.Errorf("cloudflare_origin_ca: unsupported key_type %q; use a private ML-DSA CA and a static cert/key for post-quantum TLS", c.KeyType)
+	}
 	if c.APIToken == "" {
 		return nil, fmt.Errorf("cloudflare_origin_ca: api_token is required")
 	}

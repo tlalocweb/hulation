@@ -851,10 +851,7 @@ type SSLConfig struct {
 	DevCA *DevCAConfig `yaml:"dev_ca,omitempty"`
 	// TLS version controls (min/max)
 	TLS *TLSOptions `yaml:"tls,omitempty"`
-	// if the above is a path, it moved here
-	certPath string
-	keyPath  string
-	tlsCert  *tls.Certificate
+	tlsCert *tls.Certificate
 }
 
 // hasDevCA reports whether the local development CA was explicitly enabled.
@@ -953,55 +950,43 @@ func (cfg *SSLConfig) GetTLSCert() *tls.Certificate {
 	return cfg.tlsCert
 }
 
-func (cfg *SSLConfig) LoadSSLConfig() (err error) {
-	cfg.Cert, err = SubstConfVars(cfg.Cert, map[string]string{"confdir": confDir})
+func (cfg *SSLConfig) LoadSSLConfig() error {
+	cert, err := readTLSMaterial(cfg.Cert)
 	if err != nil {
-		log.Errorf("error substituting vars in SSL.Cert config var: %s", err.Error())
+		return fmt.Errorf("load TLS certificate: %w", err)
 	}
-	cfg.Key, err = SubstConfVars(cfg.Key, map[string]string{"confdir": confDir})
+	key, err := readTLSMaterial(cfg.Key)
 	if err != nil {
-		log.Errorf("error substituting vars in SSL.Key config var: %s", err.Error())
+		return fmt.Errorf("load TLS key: %w", err)
 	}
-	if len(cfg.Cert) > 0 {
-		if _, err := os.Stat(cfg.Cert); err == nil {
-			cfg.certPath = cfg.Cert
-		} else {
-			if len(cfg.Cert) < 200 {
-				log.Warnf("SSL: Cert is either invalid data or file not present at path: %s", path.Clean(cfg.Cert))
-			}
-		}
-	}
-	if len(cfg.Key) > 0 {
-		if _, err := os.Stat(cfg.Key); err == nil {
-			cfg.keyPath = cfg.Key
-		} else {
-			if len(cfg.Key) < 200 {
-				log.Warnf("SSL: Key is either invalid data or file not present at path: %s", path.Clean(cfg.Key))
-			}
-		}
-	}
-	// now read each file and place in struct
-	if len(cfg.certPath) > 0 && len(cfg.keyPath) > 0 {
-		cert, err := os.ReadFile(cfg.certPath)
-		if err != nil {
-			log.Fatalf("TLS: error reading cert file: %s", err.Error())
-		}
-		key, err := os.ReadFile(cfg.keyPath)
-		if err != nil {
-			log.Fatalf("TLS: error reading key file: %s", err.Error())
-		}
-		cfg.Cert = string(cert)
-		cfg.Key = string(key)
-	}
-	var cert tls.Certificate
-	cert, err = tls.X509KeyPair([]byte(cfg.Cert), []byte(cfg.Key))
+	pair, err := tls.X509KeyPair(cert, key)
 	if err != nil {
-		log.Fatalf("TLS: error parsing cert/key: %s", err.Error())
-	} else {
-		log.Infof("TLS: loaded cert/key")
-		cfg.tlsCert = &cert
+		return fmt.Errorf("parse TLS certificate and key: %w", err)
 	}
-	return
+	cfg.Cert, cfg.Key = string(cert), string(key)
+	cfg.tlsCert = &pair
+	return nil
+}
+
+func readTLSMaterial(value string) ([]byte, error) {
+	resolved, err := SubstConfVars(value, map[string]string{"confdir": confDir})
+	if err != nil {
+		return nil, fmt.Errorf("could not resolve configuration value")
+	}
+	if strings.HasPrefix(strings.TrimSpace(resolved), "-----BEGIN ") {
+		return []byte(resolved), nil
+	}
+	if resolved == "" {
+		return nil, fmt.Errorf("no file or PEM supplied")
+	}
+	data, err := os.ReadFile(resolved)
+	if err != nil {
+		if pathErr, ok := err.(*os.PathError); ok {
+			err = pathErr.Err
+		}
+		return nil, err
+	}
+	return data, nil
 }
 
 func ValidTimeDuration(val interface{}, fieldname string) bool {
@@ -1052,6 +1037,8 @@ type Config struct {
 	HulaSSL    *SSLConfig                         `yaml:"hula_ssl,omitempty"`
 	OriginProxySocket string                      `yaml:"origin_proxy_socket,omitempty"`
 	OriginProxyOnly   bool                        `yaml:"origin_proxy_only,omitempty"`
+	// Require hybrid TLS and ML-DSA-87 server certificates on the HTTPS listener.
+	PostQuantumTLS bool `yaml:"post_quantum_tls,omitempty"`
 	Registries map[string]*backend.RegistryConfig `yaml:"registries,omitempty"`
 	BadActors  *BadActorConfig                    `yaml:"bad_actors,omitempty"`
 	// BackendLogs controls passthrough of backend container
@@ -1387,7 +1374,7 @@ func LoadConfig(filename string) (*Config, error) {
 		return &cfg, nil
 	}
 	if cfg.OriginProxySocket != "" {
-		if !filepath.IsAbs(cfg.OriginProxySocket) || cfg.ListenOn != "" || cfg.HulaSSL != nil || cfg.SSL != nil {
+		if !filepath.IsAbs(cfg.OriginProxySocket) || cfg.ListenOn != "" || cfg.PostQuantumTLS || cfg.HulaSSL != nil || cfg.SSL != nil {
 			return nil, fmt.Errorf("origin_proxy_socket requires an absolute path and exclusive listener configuration")
 		}
 		for _, server := range cfg.Servers {
@@ -1395,6 +1382,10 @@ func LoadConfig(filename string) (*Config, error) {
 				return nil, fmt.Errorf("origin_proxy_socket supplies the listener for every configured host")
 			}
 		}
+	}
+
+	if cfg.PostQuantumTLS && (cfg.HulaSSL == nil || cfg.HulaSSL.Cert == "" || cfg.HulaSSL.Key == "" || cfg.HulaSSL.IsACME()) {
+		return nil, fmt.Errorf("post_quantum_tls requires static hula_ssl.cert and hula_ssl.key")
 	}
 
 	// A genuinely-missing dbconfig stays a fatal error. `dbconfig: disabled`
@@ -1685,6 +1676,9 @@ func LoadConfig(filename string) (*Config, error) {
 			}
 			if err := s.SSL.Validate(); err != nil {
 				return nil, fmt.Errorf("server %s ssl: %w", s.Host, err)
+			}
+			if cfg.PostQuantumTLS && (s.SSL.IsCloudflareOriginCA() || s.SSL.IsACME()) {
+				return nil, fmt.Errorf("post_quantum_tls requires static certificates for %s", s.Host)
 			}
 			if s.SSL.IsCloudflareOriginCA() {
 				// Cloudflare Origin CA: provision or load cached cert (env vars already resolved above)

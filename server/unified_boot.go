@@ -117,6 +117,14 @@ func BootUnifiedServer(ctx context.Context, cfg *config.Config) (srv *unified.Se
 			unifiedLog.Infof("ACME enabled: cache=%q email=%q domains=%v", acfg.CacheDir, acfg.Email, acfg.Domains)
 		}
 	}
+	if cfg.PostQuantumTLS {
+		if cfg.OriginProxySocket != "" || acmeTLSALPN {
+			return nil, fmt.Errorf("post_quantum_tls requires native TLS with static certificates")
+		}
+		if err := unified.ValidatePostQuantumCertificate(staticCert); err != nil {
+			return nil, fmt.Errorf("post_quantum_tls requires hula_ssl.cert and hula_ssl.key: %w", err)
+		}
+	}
 	if staticCert != nil && getCert == nil {
 		// Promote the pre-loaded static cert into the dynamic-selector
 		// slot. Per-host certs attached via AddHostCertificate below
@@ -216,6 +224,7 @@ func BootUnifiedServer(ctx context.Context, cfg *config.Config) (srv *unified.Se
 	srv, err = unified.NewServer(&unified.Config{
 		Address:        addr,
 		OriginProxySocket: cfg.OriginProxySocket,
+		PostQuantumTLS: cfg.PostQuantumTLS,
 		GetCertificate: getCert,
 		ACMETLSALPN:    acmeTLSALPN,
 		ClientCAs:      clientCAs,
@@ -547,36 +556,28 @@ func BootUnifiedServer(ctx context.Context, cfg *config.Config) (srv *unified.Se
 	// server/hsts_middleware.go.
 	srv.AttachHTTPMiddleware(hstsMiddleware(cfg))
 
-	// Per-server static TLS certs. Each configured server can ship its
-	// own cert+key; the unified server's SNI selector maps Host →
-	// certificate at handshake time. Servers without static cert files
-	// (e.g. ACME-only or Cloudflare Origin CA) are skipped here — those
-	// flows plug in via the GetCertificate path or the static root
-	// above.
+	// Register each configured host's certificate ahead of the listener fallback.
 	for _, s := range cfg.Servers {
 		if s == nil || s.SSL == nil || s.Host == "" {
 			continue
 		}
-		// After config load, SSL.Cert/Key hold PEM content (not file
-		// paths) because config.LoadSSLConfig has already read them.
-		// Call LoadSSLConfig opportunistically in case SSL wasn't
-		// processed during server-setup pass, then use the parsed
-		// *tls.Certificate directly.
-		if s.SSL.GetTLSCert() == nil {
-			if lerr := s.SSL.LoadSSLConfig(); lerr != nil {
-				unifiedLog.Warnf("per-host SSL load %s: %v", s.Host, lerr)
-				continue
-			}
-		}
 		cert := s.SSL.GetTLSCert()
+		if cert == nil && (s.SSL.Cert != "" || s.SSL.Key != "") {
+			if err := s.SSL.LoadSSLConfig(); err != nil {
+				return nil, fmt.Errorf("load TLS identity for %s: %w", s.Host, err)
+			}
+			cert = s.SSL.GetTLSCert()
+		}
 		if cert == nil {
 			continue
 		}
+		if cfg.PostQuantumTLS {
+			if err := unified.ValidatePostQuantumCertificate(cert); err != nil {
+				return nil, fmt.Errorf("post_quantum_tls for %s: %w", s.Host, err)
+			}
+		}
 		srv.AddHostCertificate(s.Host, cert)
 		for _, alias := range s.Aliases {
-			if alias == "" {
-				continue
-			}
 			srv.AddHostCertificate(alias, cert)
 		}
 	}

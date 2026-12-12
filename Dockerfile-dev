@@ -1,4 +1,4 @@
-FROM golang:1.20
+FROM golang:1.27.5
 LABEL org.opencontainers.image.source=https://github.com/IzumaNetworks/trivial-golang-k8s-deployment
 LABEL org.opencontainers.image.description="Trivial Go K8s example DEBUG"
 LABEL org.opencontainers.image.licenses=Apache-2.0

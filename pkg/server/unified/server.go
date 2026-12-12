@@ -58,6 +58,7 @@ type Server struct {
 	httpRedirectServer     *http.Server // HTTP server that redirects to HTTPS
 	address                string
 	originProxySocket      string
+	postQuantumTLS         bool
 	tlsCertFile            string
 	tlsKeyFile             string
 	logger                 *log.TaggedLogger
@@ -225,6 +226,9 @@ type Config struct {
 	// OriginProxySocket serves HTTP only on a dedicated Unix socket.
 	OriginProxySocket string
 
+	// PostQuantumTLS requires hybrid key exchange and ML-DSA-87 server identities.
+	PostQuantumTLS bool
+
 	// TLS certificate file path (external/well-known CA)
 	TLSCertFile string
 
@@ -342,6 +346,7 @@ func NewServer(cfg *Config) (*Server, error) {
 		gatewayMux:     gatewayMux,
 		address:        cfg.Address,
 		originProxySocket: cfg.OriginProxySocket,
+		postQuantumTLS: cfg.PostQuantumTLS,
 		tlsCertFile:    cfg.TLSCertFile,
 		tlsKeyFile:     cfg.TLSKeyFile,
 		logger:         unifiedLogger,
@@ -376,7 +381,16 @@ func NewServer(cfg *Config) (*Server, error) {
 	// AddHostCertificate / AttachStaticHandler without rewriting the
 	// TLS config.
 	tlsConfig.GetCertificate = func(clientHello *tls.ClientHelloInfo) (*tls.Certificate, error) {
-		return server.selectCertificate(clientHello)
+		cert, err := server.selectCertificate(clientHello)
+		if err == nil && server.postQuantumTLS {
+			err = ValidatePostQuantumCertificate(cert)
+		}
+		return cert, err
+	}
+	if cfg.PostQuantumTLS {
+		tlsConfig.MinVersion = tls.VersionTLS13
+		tlsConfig.CurvePreferences = []tls.CurveID{tls.X25519MLKEM768}
+		tlsConfig.SessionTicketsDisabled = true
 	}
 	if cfg.GetCertificate != nil {
 		unifiedLogger.Infof("Dynamic certificate selection enabled (caller-supplied GetCertificate, e.g. ACME)")

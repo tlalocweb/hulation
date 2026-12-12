@@ -190,6 +190,32 @@ ssl:
     ...
 ```
 
+### Post-quantum server certificates
+
+Go 1.27 supports ML-DSA certificates in TLS 1.3. Load a leaf-first PEM chain
+and its PKCS#8 key through the existing `cert` and `key` settings. To require
+ML-DSA-87 and X25519MLKEM768 on the entire Hula HTTPS listener, use:
+
+```yaml
+post_quantum_tls: true
+hula_ssl:
+  cert: /etc/hula/tls/server.pem
+  key: /etc/hula/tls/server.key
+```
+
+You can also configure static certificates in `servers[].ssl`. Every server
+certificate on this listener must have an ML-DSA-87 key and issuer signature,
+including every certificate in a supplied chain. TLS 1.3 and fresh handshakes
+are required. Clients must trust the issuing CA.
+
+Cloudflare Origin CA's certificate request API offers RSA and ECC origin
+certificates. For ML-DSA, issue the server certificate from a private CA and
+upload only that CA's public root to Cloudflare Custom Origin Trust Store.
+The trust store applies to the zone, so check all Full (strict) origins
+before changing it. Cloudflare Authenticated Origin Pulls uses a separate
+client identity when mutual TLS is required.
+[ML-DSA setup at Cloudflare](https://developers.cloudflare.com/ssl/post-quantum-cryptography/pqc-to-origin/)
+
 ### Local development TLS (dev CA)
 
 For local / dev hosts, hula can act as its own certificate authority

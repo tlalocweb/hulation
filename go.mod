@@ -1,6 +1,6 @@
 module github.com/tlalocweb/hulation
 
-go 1.26
+go 1.27.5
 
 replace gorm.io/driver/clickhouse => ../clickhouse
 
