@@ -56,20 +56,31 @@ func VerifyPostQuantumPeer(state tls.ConnectionState) error {
 	return fmt.Errorf("peer has no verified ML-DSA-87 trust path")
 }
 
-func validatePostQuantumRoots(data []byte) error {
-	for len(bytes.TrimSpace(data)) > 0 {
+// PostQuantumRoots builds an exclusive trust store from ML-DSA-87 authorities.
+func PostQuantumRoots(data []byte) (*x509.CertPool, error) {
+	data = bytes.TrimSpace(data)
+	if len(data) == 0 {
+		return nil, fmt.Errorf("post-quantum TLS requires a CA bundle")
+	}
+	pool := x509.NewCertPool()
+	for len(data) > 0 {
+		if !bytes.HasPrefix(data, []byte("-----BEGIN CERTIFICATE-----")) {
+			return nil, fmt.Errorf("post-quantum TLS trust requires PEM certificates")
+		}
 		block, rest := pem.Decode(data)
-		if block == nil || block.Type != "CERTIFICATE" {
-			return fmt.Errorf("post-quantum team trust requires PEM certificates")
+		if block == nil || block.Type != "CERTIFICATE" || len(block.Headers) != 0 ||
+			bytes.Count(data[:len(data)-len(rest)], []byte("-----BEGIN ")) != 1 {
+			return nil, fmt.Errorf("post-quantum TLS trust requires PEM certificates")
 		}
 		cert, err := x509.ParseCertificate(block.Bytes)
 		if err != nil {
-			return fmt.Errorf("parse team CA: %w", err)
+			return nil, fmt.Errorf("parse post-quantum TLS CA: %w", err)
 		}
 		if !cert.IsCA || cert.KeyUsage&x509.KeyUsageCertSign == 0 || !isPostQuantumCertificate(cert) {
-			return fmt.Errorf("post-quantum team trust requires ML-DSA-87 certificate authorities")
+			return nil, fmt.Errorf("post-quantum TLS trust requires ML-DSA-87 certificate authorities")
 		}
-		data = rest
+		pool.AddCert(cert)
+		data = bytes.TrimSpace(rest)
 	}
-	return nil
+	return pool, nil
 }

@@ -19,6 +19,7 @@ type Client struct {
 	Noisy      bool // set to true to print output to OutputFunc
 	NoisyErr   bool // set to true to error output to ErrOutFunc
 	httpClient *http.Client
+	managedTLS *tls.Config
 	// url breakdown
 	proto  string                            // protocol
 	host   string                            // host
@@ -32,7 +33,7 @@ type Client struct {
 	grpc *grpcState
 	// InsecureSkipTLSVerify: skip server-cert verification on gRPC
 	// connections. Useful for self-signed certs in dev / test. Only
-	// honored if set before DialGRPC.
+	// honored for a conventional client when set before DialGRPC.
 	InsecureSkipTLSVerify bool
 }
 
@@ -65,8 +66,11 @@ func NewClient(url string, token string) (c *Client) {
 	return
 }
 
-// SetInsecure configures the client to skip TLS certificate verification.
+// SetInsecure configures a conventional client to skip TLS certificate verification.
 func (c *Client) SetInsecure(insecure bool) {
+	if c.managedTLS != nil {
+		return
+	}
 	if insecure {
 		c.httpClient = &http.Client{
 			Transport: &http.Transport{

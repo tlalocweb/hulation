@@ -150,9 +150,10 @@ var hulactlconfigfile string
 
 // ServerEntry holds per-server config within hulactl.yaml.
 type ServerEntry struct {
-	URL      string `yaml:"url"`
-	Token    string `yaml:"token,omitempty"`
-	Insecure bool   `yaml:"insecure,omitempty"`
+	URL           string `yaml:"url"`
+	Token         string `yaml:"token,omitempty"`
+	Insecure      bool   `yaml:"insecure,omitempty"`
+	PostQuantumCA string `yaml:"post_quantum_ca,omitempty"`
 }
 
 type HulactlConfig struct {
@@ -204,7 +205,8 @@ type HulactlConfig struct {
 	// Multi-server config
 	Servers map[string]*ServerEntry `yaml:"servers,omitempty"`
 	// Runtime: which server to use for this invocation (not persisted)
-	Host string `yaml:"-" flag:"host" usage:"hula server URL or FQDN" env:"HULACTL_HOST"`
+	Host          string `yaml:"-" flag:"host" usage:"hula server URL or FQDN" env:"HULACTL_HOST"`
+	PostQuantumCA string `yaml:"-" flag:"post-quantum-ca" usage:"require hybrid TLS and pin this ML-DSA-87 serving CA bundle"`
 }
 
 // normalizeHost ensures a URL has https:// and extracts the FQDN key.
@@ -226,34 +228,49 @@ func normalizeHost(input string) (fullURL, key string) {
 	return
 }
 
-// resolveServer picks the server to use for this invocation.
-// Returns url, token, insecure, or an error if ambiguous.
-func resolveServer(cfg *HulactlConfig) (url, token string, insecure bool, err error) {
-	// If --host or HULACTL_HOST is set, look it up
+func resolveServer(cfg *HulactlConfig) (ServerEntry, error) {
 	if cfg.Host != "" {
-		_, key := normalizeHost(cfg.Host)
-		if cfg.Servers != nil {
-			if entry, ok := cfg.Servers[key]; ok {
-				return entry.URL, entry.Token, entry.Insecure, nil
-			}
+		fullURL, key := normalizeHost(cfg.Host)
+		if entry := cfg.Servers[key]; entry != nil {
+			return *entry, nil
 		}
-		// Not found — the user may be about to auth, return the URL with no token
-		fullURL, _ := normalizeHost(cfg.Host)
-		return fullURL, "", false, nil
+		return ServerEntry{URL: fullURL}, nil
 	}
 
-	// No --host: use the only server, or error if ambiguous
 	if len(cfg.Servers) == 1 {
 		for _, entry := range cfg.Servers {
-			return entry.URL, entry.Token, entry.Insecure, nil
+			if entry != nil {
+				return *entry, nil
+			}
 		}
 	}
 	if len(cfg.Servers) > 1 {
-		err = fmt.Errorf("multiple servers configured — use --host <url> or set HULACTL_HOST to select one")
-		return
+		return ServerEntry{}, fmt.Errorf("multiple servers configured; use --host <url> or set HULACTL_HOST to select one")
 	}
-	err = fmt.Errorf("no servers configured — run 'hulactl auth <url>' first")
-	return
+	return ServerEntry{}, fmt.Errorf("no servers configured; run 'hulactl auth <url>' first")
+}
+
+func (cfg *HulactlConfig) serverClient(entry ServerEntry) (*client.Client, error) {
+	caPath := entry.PostQuantumCA
+	if cfg.PostQuantumCA != "" {
+		caPath = cfg.PostQuantumCA
+	}
+	if caPath != "" {
+		if entry.Insecure {
+			return nil, fmt.Errorf("post-quantum TLS cannot be combined with insecure server verification")
+		}
+		caPEM, err := os.ReadFile(caPath)
+		if err != nil {
+			return nil, fmt.Errorf("read post-quantum TLS CA: %w", err)
+		}
+		return client.NewPostQuantumClient(entry.URL, entry.Token, caPEM)
+	}
+	result := client.NewClient(entry.URL, entry.Token)
+	if entry.Insecure {
+		result.SetInsecure(true)
+		result.InsecureSkipTLSVerify = true
+	}
+	return result, nil
 }
 
 func doAltGetBody(config *HulactlConfig) bool {
@@ -380,9 +397,11 @@ func GetConfig(opts *HulactlConfig) (err error) {
 		},
 	}, opts)
 	if err != nil {
-		err = fmt.Errorf("error processing config file: %w", err)
+		return fmt.Errorf("error processing config file: %w", err)
 	}
-
+	if opts.PostQuantumCA != "" {
+		opts.PostQuantumCA, err = filepath.Abs(opts.PostQuantumCA)
+	}
 	return
 }
 
@@ -403,18 +422,13 @@ func GetHulationServerConfigOrExit(confpath string) (hulationconf *config.Config
 }
 
 func GetHulactlClient(hulactlconfig *HulactlConfig) (c *client.Client) {
-	url, token, insecure, err := resolveServer(hulactlconfig)
+	entry, err := resolveServer(hulactlconfig)
+	if err == nil {
+		c, err = hulactlconfig.serverClient(entry)
+	}
 	if err != nil {
 		fmt.Printf("Error: %s\n", err)
 		os.Exit(1)
-	}
-	c = client.NewClient(url, token)
-	if insecure {
-		c.SetInsecure(true)
-		// gRPC path honors the insecure flag separately — hulactl's
-		// ---insecure gesture should also skip server-cert verification
-		// on the gRPC handshake.
-		c.InsecureSkipTLSVerify = true
 	}
 	if hulactlconfig.DebugMode {
 		c.Noisy = true
@@ -528,10 +542,11 @@ func main() {
 			authURL, authKey = normalizeHost(hulactlconfig.Host)
 		} else if len(hulactlconfig.Servers) == 1 {
 			// Single server — use it
-			for _, entry := range hulactlconfig.Servers {
-				authURL = entry.URL
+			for key, entry := range hulactlconfig.Servers {
+				if entry != nil {
+					authURL, authKey = entry.URL, key
+				}
 			}
-			_, authKey = normalizeHost(authURL)
 		} else if len(hulactlconfig.Servers) > 1 {
 			fmt.Printf("Multiple servers configured. Specify which one:\n")
 			fmt.Printf("  hulactl auth <url>\n")
@@ -545,6 +560,24 @@ func main() {
 			os.Exit(1)
 		}
 
+		if authURL == "" {
+			fmt.Printf("Error: an authentication URL is required\n")
+			os.Exit(1)
+		}
+		entry := ServerEntry{URL: authURL}
+		if saved := hulactlconfig.Servers[authKey]; saved != nil {
+			entry.Insecure = saved.Insecure
+			entry.PostQuantumCA = saved.PostQuantumCA
+		}
+		hulaclient, err := hulactlconfig.serverClient(entry)
+		if err != nil {
+			fmt.Printf("Error: %s\n", err)
+			os.Exit(1)
+		}
+		if hulactlconfig.DebugMode {
+			hulaclient.Noisy = true
+			hulaclient.NoisyErr = true
+		}
 		fmt.Printf("Authenticating against %s\n", authURL)
 
 		var identity, password string
@@ -581,19 +614,6 @@ func main() {
 				os.Exit(1)
 			}
 			password = string(pass)
-		}
-
-		// Create a client targeting the auth URL directly
-		hulaclient := client.NewClient(authURL, "")
-		if hulactlconfig.DebugMode {
-			hulaclient.Noisy = true
-			hulaclient.NoisyErr = true
-		}
-		// Check if this server was previously configured as insecure
-		if hulactlconfig.Servers != nil {
-			if entry, ok := hulactlconfig.Servers[authKey]; ok && entry.Insecure {
-				hulaclient.SetInsecure(true)
-			}
 		}
 
 		// OPAQUE-only authentication. Legacy plaintext path is
@@ -639,40 +659,15 @@ func main() {
 
 		fmt.Printf("Token: %s\n", token)
 		if !hulactlconfig.DontSaveAuth {
-			// Ensure config file exists
-			_, err = os.Stat(hulactlconfigfile)
-			if err != nil {
-				if os.IsNotExist(err) {
-					if dir := filepath.Dir(hulactlconfigfile); dir != "." {
-						os.MkdirAll(dir, 0700)
-					}
-					_, err = os.Create(hulactlconfigfile)
-					if err != nil {
-						fmt.Printf("Error creating config file: %s\n", err.Error())
-						os.Exit(1)
-					}
-				} else {
-					fmt.Printf("Error checking for config file: %s\n", err.Error())
-					os.Exit(1)
-				}
+			entry.Token = token
+			if hulactlconfig.PostQuantumCA != "" {
+				entry.PostQuantumCA = hulactlconfig.PostQuantumCA
 			}
-			// Save under servers.<key>
-			err = utils.ModifyYamlFile(hulactlconfigfile, []string{"servers", authKey, "url"}, &yaml.Node{
-				Kind:  yaml.ScalarNode,
-				Value: authURL,
-			})
-			if err != nil {
-				fmt.Printf("Error saving URL to config file: %s\n", err.Error())
+			if err := saveServerCredentials(hulactlconfigfile, authKey, entry); err != nil {
+				fmt.Printf("Error saving credentials: %s\n", err)
+				os.Exit(1)
 			}
-			err = utils.ModifyYamlFile(hulactlconfigfile, []string{"servers", authKey, "token"}, &yaml.Node{
-				Kind:  yaml.ScalarNode,
-				Value: token,
-			})
-			if err != nil {
-				fmt.Printf("Error saving token to config file: %s\n", err.Error())
-			} else {
-				fmt.Printf("Credentials saved for %s in %s\n", authKey, hulactlconfigfile)
-			}
+			fmt.Printf("Credentials saved for %s in %s\n", authKey, hulactlconfigfile)
 		}
 
 	case CMD_CREATEFORM:
@@ -1340,14 +1335,16 @@ func main() {
 		// 4) Build a FRESH client with no saved token. We must not
 		//    reuse a JWT from hulactl.yaml — rotation requires
 		//    just-now proof of the current password.
-		url, _, insecure, rerr := resolveServer(hulactlconfig)
-		if rerr != nil {
-			fmt.Printf("Error: %s\n", rerr)
+		entry, err := resolveServer(hulactlconfig)
+		if err != nil {
+			fmt.Printf("Error: %s\n", err)
 			os.Exit(1)
 		}
-		c := client.NewClient(url, "")
-		if insecure {
-			c.SetInsecure(true)
+		entry.Token = ""
+		c, err := hulactlconfig.serverClient(entry)
+		if err != nil {
+			fmt.Printf("Error: %s\n", err)
+			os.Exit(1)
 		}
 
 		// 5) Rotation path: log in with the current password. The

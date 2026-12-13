@@ -52,7 +52,8 @@ type grpcState struct {
 //     from the URL is the SNI name.
 //   - http://  URL (local/test) → plaintext insecure transport.
 //   - To skip server-cert verification set InsecureSkipTLSVerify=true
-//     on the Client before calling.
+//     on a conventional Client before calling.
+//   - A post-quantum client always uses its pinned TLS profile.
 func (c *Client) DialGRPC() error {
 	if c.grpc != nil && c.grpc.conn != nil {
 		return nil
@@ -77,8 +78,10 @@ func (c *Client) DialGRPC() error {
 	}
 
 	var opts []grpc.DialOption
-	switch u.Scheme {
-	case "http":
+	switch {
+	case c.managedTLS != nil:
+		opts = append(opts, grpc.WithTransportCredentials(credentials.NewTLS(c.managedTLS.Clone())))
+	case u.Scheme == "http":
 		opts = append(opts, grpc.WithTransportCredentials(insecure.NewCredentials()))
 	default: // https or unset → TLS
 		tlsCfg := &tls.Config{

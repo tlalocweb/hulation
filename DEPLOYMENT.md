@@ -231,6 +231,20 @@ before changing it. Cloudflare Authenticated Origin Pulls uses a separate
 client identity when mutual TLS is required.
 [ML-DSA setup at Cloudflare](https://developers.cloudflare.com/ssl/post-quantum-cryptography/pqc-to-origin/)
 
+For a native Hula administration endpoint, give `hulactl` the serving CA
+when authenticating. Use the hostname present in the serving certificate.
+
+```bash
+hulactl --post-quantum-ca /etc/hula/tls/server-ca.pem auth https://admin.example.com
+```
+
+Successful login saves the CA path as `post_quantum_ca` on that server's
+entry in `hulactl.yaml`. The setting applies to REST, gRPC, login and
+password setup. The client checks the endpoint hostname, the private
+CA bundle and every presented certificate. It requires TLS 1.3 with
+X25519MLKEM768 and keeps requests on the configured HTTPS origin. Go
+selects the TLS 1.3 record cipher for this native route.
+
 ### Local development TLS (dev CA)
 
 For local / dev hosts, hula can act as its own certificate authority

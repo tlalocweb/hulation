@@ -266,17 +266,24 @@ func LoadBundle(caCertPath, nodeCertPath, nodeKeyPath string) (*Bundle, error) {
 		return nil, fmt.Errorf("read node key %s: %w", nodeKeyPath, err)
 	}
 
-	pool := x509.NewCertPool()
-	if !pool.AppendCertsFromPEM(caPEM) {
-		return nil, fmt.Errorf("ca cert %s contains no valid CERTIFICATE blocks", caCertPath)
-	}
-
 	leaf, err := parseLeaf(certPEM)
 	if err != nil {
 		return nil, fmt.Errorf("parse node cert %s: %w", nodeCertPath, err)
 	}
 	_, postQuantumKey := leaf.PublicKey.(*mldsa.PublicKey)
 	postQuantum := postQuantumKey || leaf.SignatureAlgorithm == x509.MLDSA87
+	var pool *x509.CertPool
+	if postQuantum {
+		pool, err = PostQuantumRoots(caPEM)
+		if err != nil {
+			return nil, fmt.Errorf("load CA bundle %s: %w", caCertPath, err)
+		}
+	} else {
+		pool = x509.NewCertPool()
+		if !pool.AppendCertsFromPEM(caPEM) {
+			return nil, fmt.Errorf("ca cert %s contains no valid CERTIFICATE blocks", caCertPath)
+		}
+	}
 	opts := x509.VerifyOptions{
 		Roots:     pool,
 		KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth, x509.ExtKeyUsageServerAuth},
@@ -286,9 +293,6 @@ func LoadBundle(caCertPath, nodeCertPath, nodeKeyPath string) (*Bundle, error) {
 		return nil, fmt.Errorf("node cert is not signed by ca cert: %w", err)
 	}
 	if postQuantum {
-		if err := validatePostQuantumRoots(caPEM); err != nil {
-			return nil, err
-		}
 		pair, err := tls.X509KeyPair(certPEM, keyPEM)
 		if err != nil {
 			return nil, fmt.Errorf("parse post-quantum node identity: %w", err)
