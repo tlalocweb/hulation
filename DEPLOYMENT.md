@@ -208,6 +208,13 @@ certificate on this listener must have an ML-DSA-87 key and issuer signature,
 including every certificate in a supplied chain. TLS 1.3 and fresh handshakes
 are required. Clients must trust the issuing CA.
 
+With this setting, Hula creates a dedicated ML-DSA-87 build client authority
+and adds `post_quantum_tls: true` to the issued build client configuration.
+Supply the serving certificate's CA with `--extra-ca /path/to/server-ca.pem`
+when starting a build client with that profile. The client requires TLS 1.3,
+X25519MLKEM768, AES-256-GCM, and ML-DSA-87 certificates. Use a separate
+authority for the server certificate and the build client certificates.
+
 For a fresh team, use `hula genteamcerts --post-quantum --nodes east,west`
 to generate a dedicated ML-DSA-87 CA and per-node identities. Configure
 each node with its own `team.pki` bundle and keep the CA private key offline.

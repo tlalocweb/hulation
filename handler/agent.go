@@ -82,6 +82,8 @@ type CreateAgentResponse struct {
 type agentYamlSchema struct {
 	Agent agentYamlBlock           `yaml:"agent"`
 	Sites map[string]agentYamlSite `yaml:"sites"`
+
+	PostQuantumTLS bool `yaml:"post_quantum_tls,omitempty"`
 }
 
 type agentYamlBlock struct {
@@ -203,6 +205,7 @@ func CreateAgent(ctx RequestCtx) error {
 	for site, allow := range perms {
 		out.Sites[site] = agentYamlSite{Allow: allow}
 	}
+	out.PostQuantumTLS = ca.Cert.SignatureAlgorithm == x509.MLDSA87
 	yamlBytes, err := marshalAgentYaml(&out)
 	if err != nil {
 		return ctx.Status(http.StatusInternalServerError).SendString("marshal yaml: " + err.Error())
@@ -257,6 +260,13 @@ func marshalAgentYaml(out *agentYamlSchema) ([]byte, error) {
 		&yaml.Node{Kind: yaml.ScalarNode, Value: "sites"},
 		sitesNode,
 	)
+
+	if out.PostQuantumTLS {
+		root.Content = append(root.Content,
+			&yaml.Node{Kind: yaml.ScalarNode, Value: "post_quantum_tls"},
+			&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!bool", Value: "true"},
+		)
+	}
 
 	if err := enc.Encode(root); err != nil {
 		return nil, fmt.Errorf("encode yaml: %w", err)
