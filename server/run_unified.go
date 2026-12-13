@@ -234,7 +234,10 @@ func preloadFastSubsystems(ctx context.Context, conf *config.Config) error {
 			// separate trust root. Bootstrap as soon as we have a
 			// data_dir so /api/agent/create can sign certs without
 			// blocking on a separate ceremony.
-			if err := BootAgentCA(rcfg.DataDir); err != nil {
+			if err := BootClientCA(rcfg.DataDir, conf.PostQuantumTLS); err != nil {
+				if conf.PostQuantumTLS {
+					return fmt.Errorf("initialize post-quantum build client CA: %w", err)
+				}
 				log.Warnf("agent: CA bootstrap failed (%s); /api/agent/create will 503", err.Error())
 			}
 		}

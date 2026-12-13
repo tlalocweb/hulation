@@ -42,6 +42,9 @@ func buildTeamStreamLayer(cfg *config.Config, advertiseAddr string) (*raftbacken
 		return nil, nil
 	}
 	p := cfg.Team.PKI
+	if p.CACert == "" && p.NodeCert == "" && p.NodeKey == "" {
+		return nil, nil
+	}
 	if p.CACert == "" || p.NodeCert == "" || p.NodeKey == "" {
 		return nil, errors.New("team.pki is partial — ca_cert, node_cert, node_key all required")
 	}
