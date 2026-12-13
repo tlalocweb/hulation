@@ -193,8 +193,17 @@ ssl:
 ### Post-quantum server certificates
 
 Go 1.27 supports ML-DSA certificates in TLS 1.3. Load a leaf-first PEM chain
-and its PKCS#8 key through the existing `cert` and `key` settings. To require
-ML-DSA-87 and X25519MLKEM768 on the entire Hula HTTPS listener, use:
+and a seed-only PKCS#8 private key through the existing `cert` and `key`
+settings. For an OpenSSL key that contains both the seed and the expanded
+key, export the seed to a separate file in a private directory.
+
+```bash
+umask 077
+openssl pkey -in server-generated.key -provparam ml-dsa.output_formats=seed-only \
+  -out server.key
+```
+
+Require ML-DSA-87 and X25519MLKEM768 on the Hula HTTPS listener with these settings.
 
 ```yaml
 post_quantum_tls: true
@@ -238,9 +247,9 @@ when authenticating. Use the hostname present in the serving certificate.
 hulactl --post-quantum-ca /etc/hula/tls/server-ca.pem auth https://admin.example.com
 ```
 
-Successful login saves the CA path as `post_quantum_ca` on that server's
-entry in `hulactl.yaml`. The setting applies to REST, gRPC, login and
-password setup. The client checks the endpoint hostname, the private
+Successful login saves the CA path as `post_quantum_ca` alongside the
+server's token in the owner-only `hulactl.yaml`. The setting applies to
+REST, gRPC, login and password setup. The client checks the endpoint hostname, the private
 CA bundle and every presented certificate. It requires TLS 1.3 with
 X25519MLKEM768 and keeps requests on the configured HTTPS origin. Go
 selects the TLS 1.3 record cipher for this native route.
