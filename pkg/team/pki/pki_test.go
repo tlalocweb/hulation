@@ -39,6 +39,33 @@ func TestGenerateCA_RejectsEmptyTeamID(t *testing.T) {
 	}
 }
 
+func TestPostQuantumBundleRequiresPostQuantumRoots(t *testing.T) {
+	ca, err := GeneratePostQuantumCA("team-pq", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := GenerateCA("team-legacy", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	node, err := GenerateNodeCert(ca, "team-pq", "east", "", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err := WriteBundle(dir, "team-pq", ca, []*NodeCert{node}, nil); err != nil {
+		t.Fatal(err)
+	}
+	identity := filepath.Join(dir, "east")
+	root := filepath.Join(identity, "ca.pem")
+	if err := os.WriteFile(root, append(ca.CertPEM, other.CertPEM...), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadBundle(root, filepath.Join(identity, "cert.pem"), filepath.Join(identity, "key.pem")); err == nil {
+		t.Fatal("post-quantum team bundle accepted classical trust material")
+	}
+}
+
 func TestGenerateNodeCert_VerifiesAgainstCA(t *testing.T) {
 	ca, err := GenerateCA("team-xyz", time.Hour)
 	if err != nil {

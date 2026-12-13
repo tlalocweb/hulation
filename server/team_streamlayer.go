@@ -45,7 +45,7 @@ func buildTeamStreamLayer(cfg *config.Config, advertiseAddr string) (*raftbacken
 	if p.CACert == "" || p.NodeCert == "" || p.NodeKey == "" {
 		return nil, errors.New("team.pki is partial — ca_cert, node_cert, node_key all required")
 	}
-	bundle, err := pki.LoadBundle(p.CACert, p.NodeCert, p.NodeKey)
+	bundle, err := loadTeamPKIBundle(cfg)
 	if err != nil {
 		return nil, fmt.Errorf("load team pki: %w", err)
 	}
@@ -73,6 +73,18 @@ func buildTeamStreamLayer(cfg *config.Config, advertiseAddr string) (*raftbacken
 	teamPKIBundleEnv = bundle
 	teamStreamMu.Unlock()
 	return layer, nil
+}
+
+func loadTeamPKIBundle(cfg *config.Config) (*pki.Bundle, error) {
+	p := cfg.Team.PKI
+	bundle, err := pki.LoadBundle(p.CACert, p.NodeCert, p.NodeKey)
+	if err != nil {
+		return nil, err
+	}
+	if cfg.PostQuantumTLS && !bundle.PostQuantum() {
+		return nil, errors.New("post_quantum_tls requires an ML-DSA-87 team bundle")
+	}
+	return bundle, nil
 }
 
 func saveTeamStreamLayer(sl *raftbackend.GRPCStreamLayer) {

@@ -7,6 +7,8 @@ import (
 	"strings"
 
 	"google.golang.org/grpc"
+
+	"github.com/tlalocweb/hulation/pkg/team/pki"
 )
 
 // InternalServicePathPrefix is the gRPC route prefix that identifies
@@ -54,14 +56,14 @@ func (s *Server) EnableInternalChannel(teamCAPool *x509.CertPool, leaf *tls.Cert
 	if s.internalGRPC != nil {
 		return fmt.Errorf("internal channel already enabled")
 	}
-	if s.postQuantumTLS {
-		if err := ValidatePostQuantumCertificate(leaf); err != nil {
-			return fmt.Errorf("internal TLS identity: %w", err)
-		}
+	postQuantumErr := ValidatePostQuantumCertificate(leaf)
+	if s.postQuantumTLS && postQuantumErr != nil {
+		return fmt.Errorf("internal TLS identity: %w", postQuantumErr)
 	}
 
 	s.teamCAPool = teamCAPool
 	s.teamLeaf = leaf
+	s.teamPostQuantumTLS = postQuantumErr == nil
 	s.internalGRPC = grpc.NewServer(opts...)
 
 	if s.httpServer != nil && s.httpServer.TLSConfig != nil {
@@ -101,6 +103,10 @@ func (s *Server) getConfigForClient(hello *tls.ClientHelloInfo) (*tls.Config, er
 	clone := s.httpServer.TLSConfig.Clone()
 	clone.ClientCAs = s.teamCAPool
 	clone.ClientAuth = tls.RequireAndVerifyClientCert
+	if s.teamPostQuantumTLS {
+		requirePostQuantumTLS(clone)
+		clone.VerifyConnection = pki.VerifyPostQuantumPeer
+	}
 	clone.GetCertificate = func(_ *tls.ClientHelloInfo) (*tls.Certificate, error) {
 		return s.teamLeaf, nil
 	}

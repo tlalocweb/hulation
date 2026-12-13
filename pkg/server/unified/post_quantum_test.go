@@ -14,6 +14,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/tlalocweb/hulation/pkg/team/pki"
 )
 
 func TestPostQuantumTLSHandshakes(t *testing.T) {
@@ -121,6 +123,102 @@ func TestPostQuantumTLSHandshakes(t *testing.T) {
 			if state.CurveID != tls.X25519MLKEM768 || state.Version != tls.VersionTLS13 ||
 				len(state.VerifiedChains) == 0 || state.PeerCertificates[0].SignatureAlgorithm != x509.MLDSA87 {
 				t.Fatal("expected verified ML-DSA-87 identity and hybrid TLS 1.3")
+			}
+		})
+	}
+}
+
+func TestTeamTLSProfiles(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		generateCA  func(string, time.Duration) (*pki.CA, error)
+		postQuantum bool
+		version     uint16
+		curve       tls.CurveID
+	}{
+		{"post-quantum team", pki.GeneratePostQuantumCA, true, tls.VersionTLS13, tls.X25519MLKEM768},
+		{"classical team", pki.GenerateCA, false, tls.VersionTLS12, tls.X25519},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ca, err := tc.generateCA("test-team", time.Hour)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var identities []*pki.NodeCert
+			for _, name := range []string{"east", "west"} {
+				node, err := pki.GenerateNodeCert(ca, "test-team", name, "", time.Hour)
+				if err != nil {
+					t.Fatal(err)
+				}
+				identities = append(identities, node)
+			}
+			out := t.TempDir()
+			if err := pki.WriteBundle(out, "test-team", ca, identities, nil); err != nil {
+				t.Fatal(err)
+			}
+			load := func(name string) *pki.Bundle {
+				t.Helper()
+				dir := filepath.Join(out, name)
+				bundle, err := pki.LoadBundle(filepath.Join(dir, "ca.pem"), filepath.Join(dir, "cert.pem"), filepath.Join(dir, "key.pem"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if bundle.PostQuantum() != tc.postQuantum {
+					t.Fatal("loaded team bundle selected the wrong profile")
+				}
+				return bundle
+			}
+			serverBundle := load("east")
+			leaf, err := tls.X509KeyPair(serverBundle.Cert, serverBundle.Key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			server, err := NewServer(&Config{
+				GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return &leaf, nil },
+				PostQuantumTLS: tc.postQuantum,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := server.EnableInternalChannel(serverBundle.CAPool, &leaf); err != nil {
+				t.Fatal(err)
+			}
+			defer server.GetInternalGRPCServer().Stop()
+			clientConfig, err := pki.PeerDialTLSConfig(load("west"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !tc.postQuantum {
+				clientConfig.MaxVersion = tc.version
+				clientConfig.CurvePreferences = []tls.CurveID{tc.curve}
+			} else if clientConfig.MinVersion != tc.version ||
+				len(clientConfig.CurvePreferences) != 1 || clientConfig.CurvePreferences[0] != tc.curve {
+				t.Fatal("team dialer did not require the hybrid TLS 1.3 profile")
+			}
+			clientStream, serverStream := net.Pipe()
+			defer clientStream.Close()
+			defer serverStream.Close()
+			deadline := time.Now().Add(5 * time.Second)
+			clientStream.SetDeadline(deadline)
+			serverStream.SetDeadline(deadline)
+			client := tls.Client(clientStream, clientConfig)
+			peer := tls.Server(serverStream, server.httpServer.TLSConfig)
+			serverResult := make(chan error, 1)
+			go func() { serverResult <- peer.Handshake() }()
+			if err := client.Handshake(); err != nil {
+				t.Fatal(err)
+			}
+			if err := <-serverResult; err != nil {
+				t.Fatal(err)
+			}
+			for _, state := range []tls.ConnectionState{client.ConnectionState(), peer.ConnectionState()} {
+				if state.Version != tc.version || state.CurveID != tc.curve || len(state.VerifiedChains) == 0 {
+					t.Fatal("unexpected team TLS negotiation or missing verified peer chain")
+				}
+				err := pki.VerifyPostQuantumPeer(state)
+				if (err == nil) != tc.postQuantum {
+					t.Fatalf("unexpected ML-DSA-87 verification result: %v", err)
+				}
 			}
 		})
 	}

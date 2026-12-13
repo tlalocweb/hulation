@@ -20,6 +20,7 @@ import (
 
 	"github.com/tlalocweb/hulation/log"
 	"github.com/tlalocweb/hulation/pkg/server/static"
+	"github.com/tlalocweb/hulation/pkg/team/pki"
 	"github.com/tlalocweb/hulation/pkg/tune"
 )
 
@@ -90,9 +91,10 @@ type Server struct {
 	// internalGRPC hosts MembershipService, RaftTransportService,
 	// StorageProxyService, RelayService, GossipService,
 	// ChatLookupService.
-	teamCAPool   *x509.CertPool
-	teamLeaf     *tls.Certificate
-	internalGRPC *grpc.Server
+	teamCAPool         *x509.CertPool
+	teamLeaf           *tls.Certificate
+	teamPostQuantumTLS bool
+	internalGRPC       *grpc.Server
 }
 
 // SetIncidentRecorder wires a recorder for protocol-peek and TLS
@@ -388,9 +390,13 @@ func NewServer(cfg *Config) (*Server, error) {
 		return cert, err
 	}
 	if cfg.PostQuantumTLS {
-		tlsConfig.MinVersion = tls.VersionTLS13
-		tlsConfig.CurvePreferences = []tls.CurveID{tls.X25519MLKEM768}
-		tlsConfig.SessionTicketsDisabled = true
+		requirePostQuantumTLS(tlsConfig)
+		tlsConfig.VerifyConnection = func(state tls.ConnectionState) error {
+			if len(state.PeerCertificates) == 0 {
+				return nil
+			}
+			return pki.VerifyPostQuantumPeer(state)
+		}
 	}
 	if cfg.GetCertificate != nil {
 		unifiedLogger.Infof("Dynamic certificate selection enabled (caller-supplied GetCertificate, e.g. ACME)")
@@ -582,14 +588,12 @@ func (s *Server) grpcHandlerOrPassFunc() http.Handler {
 	core := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// 1. HIGHEST PRIORITY: Check if this is a gRPC request
 		if r.ProtoMajor == 2 && strings.Contains(r.Header.Get("Content-Type"), "application/grpc") {
-			// Route internal-only services to the team-channel
-			// gRPC server. The TLS layer has already required a
-			// Team-CA-signed client cert when SNI was internal,
-			// so by the time the request lands here, the peer is
-			// authenticated. For belt-and-suspenders, internal
-			// services additionally check peer cert chain in
-			// their own interceptor (added in 3.4).
+			// The internal TLS configuration authenticates the team peer.
 			if s.dispatchInternalGRPC(r.URL.Path) {
+				if r.TLS == nil || !IsInternalSNI(r.TLS.ServerName) || len(r.TLS.VerifiedChains) == 0 {
+					http.Error(w, "authenticated team TLS required", http.StatusForbidden)
+					return
+				}
 				s.internalGRPC.ServeHTTP(w, r)
 				return
 			}

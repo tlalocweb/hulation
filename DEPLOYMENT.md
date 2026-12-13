@@ -208,6 +208,14 @@ certificate on this listener must have an ML-DSA-87 key and issuer signature,
 including every certificate in a supplied chain. TLS 1.3 and fresh handshakes
 are required. Clients must trust the issuing CA.
 
+For a fresh team, use `hula genteamcerts --post-quantum --nodes east,west`
+to generate a dedicated ML-DSA-87 CA and per-node identities. Configure
+each node with its own `team.pki` bundle and keep the CA private key offline.
+Hula requires hybrid TLS 1.3 and a verified ML-DSA-87 chain in both
+directions on that team channel. The listener requires an ML-DSA-87 team
+bundle when `post_quantum_tls` is enabled. The certificate tool also
+supports classical team bundles for existing external deployments.
+
 Cloudflare Origin CA's certificate request API offers RSA and ECC origin
 certificates. For ML-DSA, issue the server certificate from a private CA and
 upload only that CA's public root to Cloudflare Custom Origin Trust Store.

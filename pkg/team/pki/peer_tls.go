@@ -33,6 +33,9 @@ func PeerDialTLSConfig(b *Bundle) (*tls.Config, error) {
 	if b == nil {
 		return nil, errors.New("bundle is required")
 	}
+	if b.CAPool == nil {
+		return nil, errors.New("team CA pool is required")
+	}
 	leaf, err := tls.X509KeyPair(b.Cert, b.Key)
 	if err != nil {
 		return nil, fmt.Errorf("parse node cert+key: %w", err)
@@ -42,6 +45,12 @@ func PeerDialTLSConfig(b *Bundle) (*tls.Config, error) {
 		ServerName:   PeerSNI,
 		RootCAs:      b.CAPool,
 		MinVersion:   tls.VersionTLS12,
+	}
+	if b.PostQuantum() {
+		cfg.MinVersion = tls.VersionTLS13
+		cfg.CurvePreferences = []tls.CurveID{tls.X25519MLKEM768}
+		cfg.SessionTicketsDisabled = true
+		cfg.VerifyConnection = VerifyPostQuantumPeer
 	}
 	return cfg, nil
 }

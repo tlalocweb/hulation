@@ -18,6 +18,7 @@ import (
 	"net"
 	"os"
 	"os/signal"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -193,11 +194,23 @@ func preloadFastSubsystems(ctx context.Context, conf *config.Config) error {
 		// unified HTTPS listener. Solo deployments leave PKI unset
 		// and keep the loopback TCP transport from Stage 2.
 		if sl, err := buildTeamStreamLayer(conf, rcfg.AdvertiseAddr); err != nil {
+			if conf.PostQuantumTLS {
+				return fmt.Errorf("initialize post-quantum team transport: %w", err)
+			}
 			log.Warnf("storage: team stream layer init failed (%s); falling back to TCP transport", err.Error())
 		} else if sl != nil {
 			rcfg.StreamLayer = sl
 			saveTeamStreamLayer(sl)
 			log.Infof("storage: gRPC StreamLayer mounted (advertise=%s)", rcfg.AdvertiseAddr)
+		} else if conf.PostQuantumTLS {
+			mode := ""
+			if conf.Team != nil {
+				mode = strings.ToLower(strings.TrimSpace(conf.Team.Bootstrap))
+			}
+			host, _, err := net.SplitHostPort(rcfg.BindAddr)
+			if err != nil || !net.ParseIP(host).IsLoopback() || (mode != "" && mode != "solo") {
+				return fmt.Errorf("post_quantum_tls requires an ML-DSA-87 team bundle for networked Raft")
+			}
 		}
 		rs, err := raftbackend.New(rcfg)
 		if err != nil {

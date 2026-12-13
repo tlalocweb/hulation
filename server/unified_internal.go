@@ -53,7 +53,7 @@ func bootEnableInternalChannel(srv *unified.Server, cfg *config.Config) error {
 	_, bundle := teamStreamLayerHandle()
 	if bundle == nil {
 		var err error
-		bundle, err = pki.LoadBundle(p.CACert, p.NodeCert, p.NodeKey)
+		bundle, err = loadTeamPKIBundle(cfg)
 		if err != nil {
 			return fmt.Errorf("load team pki bundle: %w", err)
 		}
