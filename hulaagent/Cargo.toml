@@ -20,12 +20,8 @@ serde_json = "1"
 serde_yaml = "0.9"
 clap = { version = "4", features = ["derive"] }
 
-# mTLS HTTP client. rustls-tls (default features for now — pulls
-# native roots so a Let's Encrypt-signed hula serving cert validates
-# without per-deployment trust-store ceremony). Agent identity rides
-# via reqwest::Identity built from the PEM blobs in the agent yaml.
-# `stream` feature drives BUILD's NDJSON log-streaming consumer.
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream"] }
+# Use AWS-LC for hybrid key exchange and ML-DSA identities.
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "json", "stream"] }
 
 # StreamExt::next() for reqwest::Response::bytes_stream(). Tiny next
 # to the reqwest dep tree; using `default-features = false` keeps it

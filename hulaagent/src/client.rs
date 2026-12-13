@@ -127,7 +127,7 @@ impl HulaClient {
             .map_err(|e| ClientError::Build(format!("identity: {}", e)))?;
 
         let mut builder = reqwest::Client::builder()
-            .use_rustls_tls()
+            .tls_backend_rustls()
             .identity(identity)
             // Don't follow redirects — internal endpoints shouldn't
             // ever 30x, and a 30x would mask permission/routing bugs.
@@ -137,10 +137,11 @@ impl HulaClient {
             // wedged listener early without affecting normal flow.
             .timeout(std::time::Duration::from_secs(30));
 
+        let mut roots = Vec::with_capacity(1 + overrides.extra_ca_paths.len());
         if !cfg.agent.mtls.ca.trim().is_empty() {
             let ca = reqwest::Certificate::from_pem(cfg.agent.mtls.ca.as_bytes())
                 .map_err(|e| ClientError::Build(format!("ca: {}", e)))?;
-            builder = builder.add_root_certificate(ca);
+            roots.push(ca);
         }
 
         // Operator-supplied additional trust roots. Read once at
@@ -152,8 +153,10 @@ impl HulaClient {
                 .map_err(|e| ClientError::Build(format!("read {}: {}", path.display(), e)))?;
             let ca = reqwest::Certificate::from_pem(&pem)
                 .map_err(|e| ClientError::Build(format!("parse {}: {}", path.display(), e)))?;
-            builder = builder.add_root_certificate(ca);
+            roots.push(ca);
         }
+
+        builder = builder.tls_certs_only(roots);
 
         // DNS overrides. Applied per-domain; SNI and Host header
         // continue to use the URL's hostname so the cert SAN check
