@@ -132,6 +132,14 @@ jobs:
 
       # --- Run -----------------------------------------------------
 
+      - name: Test Rust client transports
+        working-directory: hulation
+        run: |
+          rustup toolchain install 1.95.0 --profile minimal
+          for manifest in */Cargo.toml; do
+            cargo +1.95.0 test --locked --manifest-path "$manifest"
+          done
+
       - name: Run E2E suite
         working-directory: hulation
         run: ./test/e2e/run.sh

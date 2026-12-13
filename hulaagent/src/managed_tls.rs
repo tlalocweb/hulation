@@ -140,3 +140,6 @@ impl ServerCertVerifier for ManagedServerVerifier {
         self.0.supported_verify_schemes()
     }
 }
+
+#[cfg(test)]
+mod tests;
