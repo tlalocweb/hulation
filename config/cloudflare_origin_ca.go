@@ -27,6 +27,20 @@ const (
 	cfOriginCARenewThresholdDays = 30
 )
 
+var cloudflareOriginHTTPClient = &http.Client{
+	Transport: &http.Transport{
+		Proxy:             http.ProxyFromEnvironment,
+		ForceAttemptHTTP2: true,
+		TLSClientConfig: &tls.Config{
+			MinVersion:       tls.VersionTLS13,
+			MaxVersion:       tls.VersionTLS13,
+			CurvePreferences: []tls.CurveID{tls.X25519MLKEM768},
+		},
+	},
+	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	Timeout:       30 * time.Second,
+}
+
 // CloudflareOriginCAConfig configures automatic origin certificate provisioning via
 // the Cloudflare Origin CA API. Hula generates a private key + CSR locally, submits
 // the CSR to Cloudflare, and caches the signed certificate on disk.
@@ -295,11 +309,14 @@ func (c *CloudflareOriginCAConfig) createCertificate(csrPEM []byte, hostnames []
 
 	log.Debugf("cloudflare_origin_ca: POST %s hostnames=%v type=%s validity=%d", apiURL, hostnames, requestType, validityDays)
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := cloudflareOriginHTTPClient.Do(req)
 	if err != nil {
 		return nil, "", fmt.Errorf("API request failed: %w", err)
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		return nil, "", fmt.Errorf("Origin CA refused the request with redirect HTTP %d", resp.StatusCode)
+	}
 
 	log.Debugf("cloudflare_origin_ca: response status=%d", resp.StatusCode)
 

@@ -163,6 +163,8 @@ CLOUDFLARE_ZONE_ID_hula=73453a...
 ```
 
 The API token and zone ID can be the same across all entries if they share the same Cloudflare zone and token.
+Hula sends the Origin CA API token over verified TLS 1.3 with
+`X25519MLKEM768`. The API request stops on redirects.
 
 **SNI-based certificate selection:**
 
