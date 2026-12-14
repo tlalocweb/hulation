@@ -163,8 +163,9 @@ CLOUDFLARE_ZONE_ID_hula=73453a...
 ```
 
 The API token and zone ID can be the same across all entries if they share the same Cloudflare zone and token.
-Hula sends the Origin CA API token over verified TLS 1.3 with
-`X25519MLKEM768`. The API request stops on redirects.
+Hula sends Cloudflare Origin CA and DDNS API tokens over verified TLS 1.3
+with `X25519MLKEM768`. Both clients stop on redirects. Any TLS proxy for
+these requests must support the same profile.
 Hula checks the leaf’s validity, key profile, and coverage of the configured
 hostname and aliases before using a cached certificate or saving a renewal.
 
