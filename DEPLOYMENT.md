@@ -240,6 +240,11 @@ before changing it. Cloudflare Authenticated Origin Pulls uses a separate
 client identity when mutual TLS is required.
 [ML-DSA setup at Cloudflare](https://developers.cloudflare.com/ssl/post-quantum-cryptography/pqc-to-origin/)
 
+Cloudflare plans to add ML-DSA issuance to Origin CA in January 2027.
+Hula's current Origin CA provisioner uses the published RSA and ECC
+request types. The static ML-DSA setup above is available today.
+[Origin CA roadmap](https://blog.cloudflare.com/pq-your-domain/#coming-soon-pq-origin-ca)
+
 For a native Hula administration endpoint, give `hulactl` the serving CA
 when authenticating. Use the hostname present in the serving certificate.
 
