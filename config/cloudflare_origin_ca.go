@@ -111,22 +111,17 @@ func (c *CloudflareOriginCAConfig) ProvisionOrLoadCert(hostnames []string) (*tls
 	keyPath := filepath.Join(cacheDir, stem+".key")
 	metaPath := filepath.Join(cacheDir, stem+".meta.json")
 
-	// Try loading cached cert
-	cert, err := c.loadCachedCert(certPath, keyPath)
+	cert, err := c.loadCachedCert(certPath, keyPath, hostnames)
 	if err == nil {
-		// Check expiry
-		leaf, parseErr := x509.ParseCertificate(cert.Certificate[0])
-		if parseErr == nil {
-			daysLeft := time.Until(leaf.NotAfter).Hours() / 24
-			if daysLeft > cfOriginCARenewThresholdDays {
-				log.Infof("cloudflare_origin_ca: using cached cert for %s (expires %s, %.0f days left)",
-					stem, leaf.NotAfter.Format("2006-01-02"), daysLeft)
-				return cert, nil
-			}
-			log.Infof("cloudflare_origin_ca: cached cert for %s expires in %.0f days, renewing", stem, daysLeft)
+		daysLeft := time.Until(cert.Leaf.NotAfter).Hours() / 24
+		if daysLeft > cfOriginCARenewThresholdDays {
+			log.Infof("cloudflare_origin_ca: using cached cert for %s (expires %s, %.0f days left)",
+				stem, cert.Leaf.NotAfter.Format("2006-01-02"), daysLeft)
+			return cert, nil
 		}
+		log.Infof("cloudflare_origin_ca: cached cert for %s expires in %.0f days, renewing", stem, daysLeft)
 	} else {
-		log.Infof("cloudflare_origin_ca: no cached cert for %s (%v), provisioning new cert", stem, err)
+		log.Infof("cloudflare_origin_ca: no usable cached cert for %s (%v), provisioning new cert", stem, err)
 	}
 
 	// Provision a new cert
@@ -134,7 +129,7 @@ func (c *CloudflareOriginCAConfig) ProvisionOrLoadCert(hostnames []string) (*tls
 }
 
 // loadCachedCert tries to load a cert+key pair from disk.
-func (c *CloudflareOriginCAConfig) loadCachedCert(certPath, keyPath string) (*tls.Certificate, error) {
+func (c *CloudflareOriginCAConfig) loadCachedCert(certPath, keyPath string, hostnames []string) (*tls.Certificate, error) {
 	certPEM, err := os.ReadFile(certPath)
 	if err != nil {
 		return nil, err
@@ -143,9 +138,40 @@ func (c *CloudflareOriginCAConfig) loadCachedCert(certPath, keyPath string) (*tl
 	if err != nil {
 		return nil, err
 	}
+	return c.validateOriginKeyPair(certPEM, keyPEM, hostnames)
+}
+
+func (c *CloudflareOriginCAConfig) validateOriginKeyPair(certPEM, keyPEM []byte, hostnames []string) (*tls.Certificate, error) {
 	cert, err := tls.X509KeyPair(certPEM, keyPEM)
 	if err != nil {
-		return nil, fmt.Errorf("failed to parse cached cert/key: %w", err)
+		return nil, fmt.Errorf("invalid origin certificate and key: %w", err)
+	}
+	if cert.Leaf == nil {
+		cert.Leaf, err = x509.ParseCertificate(cert.Certificate[0])
+		if err != nil {
+			return nil, fmt.Errorf("invalid origin leaf: %w", err)
+		}
+	}
+	leaf := cert.Leaf
+	now := time.Now()
+	if leaf.IsCA || now.Before(leaf.NotBefore) || !now.Before(leaf.NotAfter) {
+		return nil, fmt.Errorf("origin certificate must be a currently valid leaf")
+	}
+	if strings.EqualFold(c.KeyType, "rsa") {
+		key, ok := leaf.PublicKey.(*rsa.PublicKey)
+		if !ok || key.N.BitLen() < 2048 {
+			return nil, fmt.Errorf("origin certificate requires an RSA key of at least 2048 bits")
+		}
+	} else {
+		key, ok := leaf.PublicKey.(*ecdsa.PublicKey)
+		if !ok || key.Curve.Params().BitSize < 256 {
+			return nil, fmt.Errorf("origin certificate requires an ECDSA key of at least 256 bits")
+		}
+	}
+	for _, hostname := range hostnames {
+		if err := leaf.VerifyHostname(hostname); err != nil {
+			return nil, fmt.Errorf("origin certificate does not cover %q: %w", hostname, err)
+		}
 	}
 	return &cert, nil
 }
@@ -164,7 +190,11 @@ func (c *CloudflareOriginCAConfig) provisionNewCert(hostnames []string, certPath
 		return nil, fmt.Errorf("cloudflare_origin_ca: API error: %w", err)
 	}
 
-	// Write to cache
+	cert, err := c.validateOriginKeyPair(certPEM, keyPEM, hostnames)
+	if err != nil {
+		return nil, fmt.Errorf("cloudflare_origin_ca: issued certificate failed validation: %w", err)
+	}
+
 	if err := os.WriteFile(keyPath, keyPEM, 0600); err != nil {
 		return nil, fmt.Errorf("cloudflare_origin_ca: failed to write key to %s: %w", keyPath, err)
 	}
@@ -183,14 +213,8 @@ func (c *CloudflareOriginCAConfig) provisionNewCert(hostnames []string, certPath
 		log.Warnf("cloudflare_origin_ca: failed to write meta to %s: %s", metaPath, err)
 	}
 
-	// Parse and return
-	cert, err := tls.X509KeyPair(certPEM, keyPEM)
-	if err != nil {
-		return nil, fmt.Errorf("cloudflare_origin_ca: failed to parse new cert/key: %w", err)
-	}
-
 	log.Infof("cloudflare_origin_ca: provisioned new cert for %v (id: %s)", hostnames, certID)
-	return &cert, nil
+	return cert, nil
 }
 
 type cfOriginCAMeta struct {
