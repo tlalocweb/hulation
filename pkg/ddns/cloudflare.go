@@ -11,11 +11,9 @@ import (
 	"strings"
 	"sync"
 	"time"
-)
 
-// cloudflareAPIBase is the production Cloudflare v4 API root. Tests override it
-// via WithAPIBase to point at an httptest server.
-const cloudflareAPIBase = "https://api.cloudflare.com/client/v4"
+	"github.com/tlalocweb/hulation/internal/cloudflare"
+)
 
 // CloudflareProvider upserts A/AAAA records via the Cloudflare v4 API using
 // bearer-token auth (same scheme as config.CloudflareOriginCAConfig). Zone ids
@@ -42,11 +40,11 @@ func WithHTTPClient(c *http.Client) CFOption {
 	return func(p *CloudflareProvider) { p.httpClient = c }
 }
 
-// NewCloudflareProvider builds a provider with a 15s-timeout client by default.
+// NewCloudflareProvider defaults to hybrid TLS with a 15-second timeout.
 func NewCloudflareProvider(opts ...CFOption) *CloudflareProvider {
 	p := &CloudflareProvider{
-		httpClient: &http.Client{Timeout: 15 * time.Second},
-		apiBase:    cloudflareAPIBase,
+		httpClient: cloudflare.NewClient(15 * time.Second),
+		apiBase:    cloudflare.APIBase,
 		zoneCache:  make(map[string]string),
 	}
 	for _, o := range opts {
@@ -245,6 +243,9 @@ func (p *CloudflareProvider) do(ctx context.Context, token, method, path string,
 		return fmt.Errorf("api request: %w", err)
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		return fmt.Errorf("Cloudflare API refused the request with redirect HTTP %d", resp.StatusCode)
+	}
 
 	respBody, err := io.ReadAll(resp.Body)
 	if err != nil {

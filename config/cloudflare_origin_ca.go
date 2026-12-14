@@ -18,28 +18,14 @@ import (
 	"strings"
 	"time"
 
+	"github.com/tlalocweb/hulation/internal/cloudflare"
 	"github.com/tlalocweb/hulation/log"
 )
 
-const (
-	cloudflareAPIBase = "https://api.cloudflare.com/client/v4"
-	// Renew when less than this many days remain
-	cfOriginCARenewThresholdDays = 30
-)
+// Renew when less than this many days remain.
+const cfOriginCARenewThresholdDays = 30
 
-var cloudflareOriginHTTPClient = &http.Client{
-	Transport: &http.Transport{
-		Proxy:             http.ProxyFromEnvironment,
-		ForceAttemptHTTP2: true,
-		TLSClientConfig: &tls.Config{
-			MinVersion:       tls.VersionTLS13,
-			MaxVersion:       tls.VersionTLS13,
-			CurvePreferences: []tls.CurveID{tls.X25519MLKEM768},
-		},
-	},
-	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	Timeout:       30 * time.Second,
-}
+var cloudflareOriginHTTPClient = cloudflare.NewClient(30 * time.Second)
 
 // CloudflareOriginCAConfig configures automatic origin certificate provisioning via
 // the Cloudflare Origin CA API. Hula generates a private key + CSR locally, submits
@@ -323,7 +309,7 @@ func (c *CloudflareOriginCAConfig) createCertificate(csrPEM []byte, hostnames []
 		return nil, "", fmt.Errorf("marshal request: %w", err)
 	}
 
-	apiURL := cloudflareAPIBase + "/certificates"
+	apiURL := cloudflare.APIBase + "/certificates"
 	req, err := http.NewRequest("POST", apiURL, strings.NewReader(string(bodyJSON)))
 	if err != nil {
 		return nil, "", fmt.Errorf("create request: %w", err)
