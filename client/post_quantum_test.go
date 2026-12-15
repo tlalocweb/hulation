@@ -51,6 +51,11 @@ func TestPostQuantumClientChecksRESTAndGRPC(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	rotation, err := pki.GeneratePostQuantumCA("rotation", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	caBundle := append(append([]byte(nil), trusted.CertPEM...), rotation.CertPEM...)
 	classical, err := pki.GenerateCA("classical", time.Hour)
 	if err != nil {
 		t.Fatal(err)
@@ -66,6 +71,12 @@ func TestPostQuantumClientChecksRESTAndGRPC(t *testing.T) {
 	good := issueServingIdentity(t, trusted, "127.0.0.1", pqKey)
 	mixed := good
 	mixed.Certificate = [][]byte{good.Certificate[0], good.Certificate[1], classical.Cert.Raw}
+	goodWithoutRoot := good
+	goodWithoutRoot.Certificate = good.Certificate[:1]
+	sameKey := issueServingIdentity(t, trusted, "127.0.0.1", trusted.Key)
+	sameKeyWithoutRoot := sameKey
+	sameKeyWithoutRoot.Certificate = sameKey.Certificate[:1]
+	rotationKeyAsLeaf := issueServingIdentity(t, trusted, "127.0.0.1", rotation.Key)
 
 	for _, test := range []struct {
 		name  string
@@ -74,6 +85,11 @@ func TestPostQuantumClientChecksRESTAndGRPC(t *testing.T) {
 		ok    bool
 	}{
 		{"trusted hybrid", good, tls.X25519MLKEM768, true},
+		{"trusted hybrid without root", goodWithoutRoot, tls.X25519MLKEM768, true},
+		{"rotated authority", issueServingIdentity(t, rotation, "127.0.0.1", pqKey), tls.X25519MLKEM768, true},
+		{"endpoint shares the presented issuer key", sameKey, tls.X25519MLKEM768, false},
+		{"endpoint shares the omitted issuer key", sameKeyWithoutRoot, tls.X25519MLKEM768, false},
+		{"endpoint shares a different pinned authority key", rotationKeyAsLeaf, tls.X25519MLKEM768, false},
 		{"wrong hostname", issueServingIdentity(t, trusted, "127.0.0.2", pqKey), tls.X25519MLKEM768, false},
 		{"wrong authority", issueServingIdentity(t, other, "127.0.0.1", pqKey), tls.X25519MLKEM768, false},
 		{"classical leaf", issueServingIdentity(t, trusted, "127.0.0.1", ecKey), tls.X25519MLKEM768, false},
@@ -109,7 +125,7 @@ func TestPostQuantumClientChecksRESTAndGRPC(t *testing.T) {
 			server.StartTLS()
 			t.Cleanup(server.Close)
 
-			cl, err := NewPostQuantumClient(server.URL, "fixture-token", trusted.CertPEM)
+			cl, err := NewPostQuantumClient(server.URL, "fixture-token", caBundle)
 			if err != nil {
 				t.Fatal(err)
 			}

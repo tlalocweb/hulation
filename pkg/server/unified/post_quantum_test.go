@@ -21,7 +21,7 @@ import (
 func TestPostQuantumTLSHandshakes(t *testing.T) {
 	identity := &x509.Certificate{
 		SerialNumber: big.NewInt(1),
-		DNSNames:     []string{"pq.test", "mixed.test"},
+		DNSNames:     []string{"pq.test", "mixed.test", "authority-key.test"},
 		NotBefore:    time.Now().Add(-time.Minute),
 		NotAfter:     time.Now().Add(time.Hour),
 		KeyUsage:     x509.KeyUsageDigitalSignature,
@@ -69,8 +69,20 @@ func TestPostQuantumTLSHandshakes(t *testing.T) {
 		Certificate: [][]byte{classicalSignature},
 		PrivateKey:  key,
 	})
+	authority, err := pki.GeneratePostQuantumCA("service", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sharedKeyLeaf, err := x509.CreateCertificate(rand.Reader, identity, authority.Cert, authority.Key.Public(), authority.Key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server.AddHostCertificate("authority-key.test", &tls.Certificate{
+		Certificate: [][]byte{sharedKeyLeaf, authority.Cert.Raw},
+		PrivateKey:  authority.Key,
+	})
 	roots := x509.NewCertPool()
-	for _, certificate := range [][]byte{der, classicalSignature} {
+	for _, certificate := range [][]byte{der, classicalSignature, authority.Cert.Raw} {
 		parsed, err := x509.ParseCertificate(certificate)
 		if err != nil {
 			t.Fatal(err)
@@ -88,6 +100,7 @@ func TestPostQuantumTLSHandshakes(t *testing.T) {
 		{"classical key exchange", "pq.test", tls.X25519, tls.VersionTLS13, false},
 		{"TLS 1.2", "pq.test", tls.X25519, tls.VersionTLS12, false},
 		{"classical issuer signature", "mixed.test", tls.X25519MLKEM768, tls.VersionTLS13, false},
+		{"endpoint shares issuer key", "authority-key.test", tls.X25519MLKEM768, tls.VersionTLS13, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			clientConn, serverConn := net.Pipe()

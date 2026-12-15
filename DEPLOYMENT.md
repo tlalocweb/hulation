@@ -220,7 +220,10 @@ hula_ssl:
 You can also configure static certificates in `servers[].ssl`. Every server
 certificate on this listener must have an ML-DSA-87 key and issuer signature,
 including every certificate in a supplied chain. TLS 1.3 and fresh handshakes
-are required. Clients must trust the issuing CA.
+are required. Clients must trust the issuing CA. Use a separate key for
+each server or client identity. An endpoint key must differ from the
+keys of its issuing authorities and all pinned CAs, including roots
+retained during rotation.
 
 With this setting, Hula creates a dedicated ML-DSA-87 build client authority
 and adds `post_quantum_tls: true` to the issued build client configuration.
