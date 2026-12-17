@@ -2,12 +2,35 @@ package main
 
 import (
 	"fmt"
+	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 
 	"github.com/tlalocweb/hulation/utils"
 	"gopkg.in/yaml.v3"
 )
+
+// The input can include URL credentials, a query or a private path.
+func authenticationHost(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.Hostname() == "" {
+		return "the configured server"
+	}
+	return u.Hostname()
+}
+
+func finishAuthentication(out io.Writer, filename, name string, entry ServerEntry, save bool) error {
+	if !save {
+		fmt.Fprintln(out, "Authenticated. Credentials were not saved.")
+		return nil
+	}
+	if err := saveServerCredentials(filename, name, entry); err != nil {
+		return err
+	}
+	fmt.Fprintln(out, "Credentials saved for this server.")
+	return nil
+}
 
 func saveServerCredentials(filename, name string, entry ServerEntry) error {
 	if info, err := os.Lstat(filename); err == nil && !info.Mode().IsRegular() {

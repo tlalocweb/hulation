@@ -11,6 +11,7 @@ runner_shell 'rm -f /root/.hula/hulactl.yaml' >/dev/null 2>&1 || true
 auth_output=$(hulactl_auth "$HULA_HOST" "admin" "$ADMIN_PASS" 2>&1 || true)
 assert_contains "$auth_output" "Credentials saved" "auth succeeds and saves credentials"
 assert_contains "$auth_output" "$HULA_HOST" "auth output references the host"
+assert_not_contains "$auth_output" "Token:" "auth keeps the session token out of terminal output"
 
 # Verify config file was written under the `servers.<host>` map.
 cfg=$(runner_shell 'cat /root/.hula/hulactl.yaml 2>/dev/null' || true)

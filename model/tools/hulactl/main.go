@@ -550,9 +550,6 @@ func main() {
 		} else if len(hulactlconfig.Servers) > 1 {
 			fmt.Printf("Multiple servers configured. Specify which one:\n")
 			fmt.Printf("  hulactl auth <url>\n")
-			for key := range hulactlconfig.Servers {
-				fmt.Printf("    %s\n", key)
-			}
 			os.Exit(1)
 		} else {
 			fmt.Printf("Usage: hulactl auth <url>\n")
@@ -578,7 +575,7 @@ func main() {
 			hulaclient.Noisy = true
 			hulaclient.NoisyErr = true
 		}
-		fmt.Printf("Authenticating against %s\n", authURL)
+		fmt.Printf("Authenticating against %s\n", authenticationHost(authURL))
 
 		var identity, password string
 		var l *readline.Instance
@@ -657,17 +654,13 @@ func main() {
 			}
 		}
 
-		fmt.Printf("Token: %s\n", token)
-		if !hulactlconfig.DontSaveAuth {
-			entry.Token = token
-			if hulactlconfig.PostQuantumCA != "" {
-				entry.PostQuantumCA = hulactlconfig.PostQuantumCA
-			}
-			if err := saveServerCredentials(hulactlconfigfile, authKey, entry); err != nil {
-				fmt.Printf("Error saving credentials: %s\n", err)
-				os.Exit(1)
-			}
-			fmt.Printf("Credentials saved for %s in %s\n", authKey, hulactlconfigfile)
+		entry.Token = token
+		if hulactlconfig.PostQuantumCA != "" {
+			entry.PostQuantumCA = hulactlconfig.PostQuantumCA
+		}
+		if err := finishAuthentication(os.Stdout, hulactlconfigfile, authKey, entry, !hulactlconfig.DontSaveAuth); err != nil {
+			fmt.Fprintln(os.Stderr, "Error saving credentials. Check the client configuration and permissions.")
+			os.Exit(1)
 		}
 
 	case CMD_CREATEFORM:

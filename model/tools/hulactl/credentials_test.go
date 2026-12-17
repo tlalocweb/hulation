@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"testing"
@@ -78,5 +79,39 @@ func TestSaveServerCredentialsPreservesOriginalOnFailure(t *testing.T) {
 	data, err := os.ReadFile(filename)
 	if err != nil || string(data) != original {
 		t.Fatalf("the previous configuration was lost: %v", err)
+	}
+}
+
+func TestAuthenticationOutput(t *testing.T) {
+	raw := "https://user:fixture@server.example:9443/private?key=fixture#fragment"
+	if authenticationHost(raw) != "server.example" || authenticationHost("://invalid") != "the configured server" {
+		t.Fatal("expected only the server hostname or a fixed fallback")
+	}
+	file := filepath.Join(t.TempDir(), "private-config.yaml")
+	entry := ServerEntry{URL: "https://server.example", Token: "fixture-token"}
+	var out bytes.Buffer
+	if err := finishAuthentication(&out, file, "private-label", entry, false); err != nil {
+		t.Fatal(err)
+	}
+	if out.String() != "Authenticated. Credentials were not saved.\n" {
+		t.Fatal("unexpected authentication output")
+	}
+	if _, err := os.Stat(file); !os.IsNotExist(err) {
+		t.Fatal("no-save mode should leave no file")
+	}
+	out.Reset()
+	if err := finishAuthentication(&out, file, "private-label", entry, true); err != nil {
+		t.Fatal(err)
+	}
+	if out.String() != "Credentials saved for this server.\n" {
+		t.Fatal("unexpected save confirmation")
+	}
+	content, err := os.ReadFile(file)
+	if err != nil || !bytes.Contains(content, []byte(entry.Token)) {
+		t.Fatal("expected the token in the private configuration")
+	}
+	out.Reset()
+	if err := finishAuthentication(&out, t.TempDir(), "private-label", entry, true); err == nil || out.Len() != 0 {
+		t.Fatal("saving to a directory must fail without a success message")
 	}
 }
