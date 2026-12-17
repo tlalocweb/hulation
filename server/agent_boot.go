@@ -21,19 +21,18 @@ import (
 	"github.com/tlalocweb/hulation/pkg/store/storage"
 )
 
-// BootAgentCA loads the persistent Agent CA from dataDir, generating
-// it on first boot. Errors are surfaced verbatim so the caller can
-// fail fast — without an Agent CA, /api/agent/create would return
-// 503 forever.
-//
-// Idempotent: subsequent boots reuse the existing files.
-func BootAgentCA(dataDir string) error {
+// BootClientCA loads the build client authority before the listener starts.
+func BootClientCA(directory string, postQuantum bool) error {
+	dataDir := struct {
+		DataDir     string
+		PostQuantum bool
+	}{DataDir: directory, PostQuantum: postQuantum}
 	ca, err := agentpki.LoadOrCreateCA(dataDir)
 	if err != nil {
 		return err
 	}
 	handler.SetAgentCA(ca)
-	log.Infof("agent: CA loaded from %s (subject=%s)", dataDir, ca.Cert.Subject.CommonName)
+	log.Infof("Build client CA loaded from %s (subject=%s)", directory, ca.Cert.Subject.CommonName)
 	return nil
 }
 

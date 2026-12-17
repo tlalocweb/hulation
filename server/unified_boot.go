@@ -76,6 +76,9 @@ func BootUnifiedServer(ctx context.Context, cfg *config.Config) (srv *unified.Se
 	if cfg == nil {
 		return nil, fmt.Errorf("config is nil")
 	}
+	if cfg.OriginProxyOnly {
+		return bootOriginProxy(cfg)
+	}
 
 	// Resolve TLS material. Hula supports three modes on the unified
 	// listener:
@@ -95,7 +98,7 @@ func BootUnifiedServer(ctx context.Context, cfg *config.Config) (srv *unified.Se
 	// filename. Go via GetTLSCert (already parsed) and expose it through
 	// the caller-supplied GetCertificate path instead.
 	var staticCert *tls.Certificate
-	if cfg.HulaSSL != nil {
+	if cfg.OriginProxySocket == "" && cfg.HulaSSL != nil {
 		staticCert = cfg.HulaSSL.GetTLSCert()
 		// conftagz eagerly materializes HulaSSL.ACME with defaults, so
 		// the struct being non-nil doesn't mean ACME was actually
@@ -114,6 +117,14 @@ func BootUnifiedServer(ctx context.Context, cfg *config.Config) (srv *unified.Se
 			unifiedLog.Infof("ACME enabled: cache=%q email=%q domains=%v", acfg.CacheDir, acfg.Email, acfg.Domains)
 		}
 	}
+	if cfg.PostQuantumTLS {
+		if cfg.OriginProxySocket != "" || acmeTLSALPN {
+			return nil, fmt.Errorf("post_quantum_tls requires native TLS with static certificates")
+		}
+		if err := unified.ValidatePostQuantumCertificate(staticCert); err != nil {
+			return nil, fmt.Errorf("post_quantum_tls requires hula_ssl.cert and hula_ssl.key: %w", err)
+		}
+	}
 	if staticCert != nil && getCert == nil {
 		// Promote the pre-loaded static cert into the dynamic-selector
 		// slot. Per-host certs attached via AddHostCertificate below
@@ -122,7 +133,7 @@ func BootUnifiedServer(ctx context.Context, cfg *config.Config) (srv *unified.Se
 			return staticCert, nil
 		}
 	}
-	if staticCert == nil && getCert == nil && cfg.HulaSSL != nil && cfg.HulaSSL.DevCA != nil && cfg.HulaSSL.DevCA.Enabled {
+	if cfg.OriginProxySocket == "" && staticCert == nil && getCert == nil && cfg.HulaSSL != nil && cfg.HulaSSL.DevCA != nil && cfg.HulaSSL.DevCA.Enabled {
 		// Opt-in local dev CA (Caddy "tls internal" style). Instead of a
 		// bare self-signed cert no client trusts, cache a local root CA
 		// and sign a per-host leaf on demand — every leaf chains to ONE
@@ -155,7 +166,7 @@ func BootUnifiedServer(ctx context.Context, cfg *config.Config) (srv *unified.Se
 			unifiedLog.Infof("dev CA install_trust is off (opt-in) — the root was NOT added to the OS trust store; run the command above to trust it")
 		}
 	}
-	if staticCert == nil && getCert == nil {
+	if cfg.OriginProxySocket == "" && staticCert == nil && getCert == nil {
 		// Fallback: no static cert AND no ACME manager AND no dev CA.
 		// Generate an in-memory self-signed cert for the admin listener.
 		// Matches the legacy Fiber behaviour and keeps local / dev / test
@@ -212,6 +223,8 @@ func BootUnifiedServer(ctx context.Context, cfg *config.Config) (srv *unified.Se
 
 	srv, err = unified.NewServer(&unified.Config{
 		Address:        addr,
+		OriginProxySocket: cfg.OriginProxySocket,
+		PostQuantumTLS: cfg.PostQuantumTLS,
 		GetCertificate: getCert,
 		ACMETLSALPN:    acmeTLSALPN,
 		ClientCAs:      clientCAs,
@@ -543,36 +556,28 @@ func BootUnifiedServer(ctx context.Context, cfg *config.Config) (srv *unified.Se
 	// server/hsts_middleware.go.
 	srv.AttachHTTPMiddleware(hstsMiddleware(cfg))
 
-	// Per-server static TLS certs. Each configured server can ship its
-	// own cert+key; the unified server's SNI selector maps Host →
-	// certificate at handshake time. Servers without static cert files
-	// (e.g. ACME-only or Cloudflare Origin CA) are skipped here — those
-	// flows plug in via the GetCertificate path or the static root
-	// above.
+	// Register each configured host's certificate ahead of the listener fallback.
 	for _, s := range cfg.Servers {
 		if s == nil || s.SSL == nil || s.Host == "" {
 			continue
 		}
-		// After config load, SSL.Cert/Key hold PEM content (not file
-		// paths) because config.LoadSSLConfig has already read them.
-		// Call LoadSSLConfig opportunistically in case SSL wasn't
-		// processed during server-setup pass, then use the parsed
-		// *tls.Certificate directly.
-		if s.SSL.GetTLSCert() == nil {
-			if lerr := s.SSL.LoadSSLConfig(); lerr != nil {
-				unifiedLog.Warnf("per-host SSL load %s: %v", s.Host, lerr)
-				continue
-			}
-		}
 		cert := s.SSL.GetTLSCert()
+		if cert == nil && (s.SSL.Cert != "" || s.SSL.Key != "") {
+			if err := s.SSL.LoadSSLConfig(); err != nil {
+				return nil, fmt.Errorf("load TLS identity for %s: %w", s.Host, err)
+			}
+			cert = s.SSL.GetTLSCert()
+		}
 		if cert == nil {
 			continue
 		}
+		if cfg.PostQuantumTLS {
+			if err := unified.ValidatePostQuantumCertificate(cert); err != nil {
+				return nil, fmt.Errorf("post_quantum_tls for %s: %w", s.Host, err)
+			}
+		}
 		srv.AddHostCertificate(s.Host, cert)
 		for _, alias := range s.Aliases {
-			if alias == "" {
-				continue
-			}
 			srv.AddHostCertificate(alias, cert)
 		}
 	}

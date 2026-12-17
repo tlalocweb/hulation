@@ -23,6 +23,7 @@ mod client;
 mod config;
 mod error;
 mod hlap;
+mod managed_tls;
 
 #[derive(Parser, Debug)]
 #[command(
@@ -53,10 +54,8 @@ struct Args {
     #[arg(long = "resolve", value_name = "HOST=IP:PORT")]
     resolves: Vec<String>,
 
-    /// Extra CA certificate (PEM) to trust for hula's serving cert
-    /// verification. Repeatable. Useful behind private CAs or in
-    /// e2e environments; production deployments with publicly-
-    /// trusted serving certs don't need this.
+    /// PEM CA bundle for Hula's serving certificate. Repeatable.
+    /// Required when the build client uses the managed TLS profile.
     #[arg(long = "extra-ca", value_name = "PATH")]
     extra_ca: Vec<PathBuf>,
 }

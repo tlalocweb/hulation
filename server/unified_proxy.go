@@ -16,14 +16,15 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
-
-	"golang.org/x/net/http2"
+	"path/filepath"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/tlalocweb/hulation/config"
 	"github.com/tlalocweb/hulation/log"
 	"github.com/tlalocweb/hulation/pkg/server/unified"
+	"golang.org/x/net/http2"
 )
 
 // proxyRoute is one `proxies:` entry compiled to a matcher + reverse proxy.
@@ -207,7 +208,11 @@ func (t *grpcAwareTransport) RoundTrip(r *http.Request) (*http.Response, error) 
 // downstream (the hula-push-relay signs over method+path) verifies correctly.
 // It forwards the original host + scheme via X-Forwarded-* so the upstream can
 // honour its own public_base.
-func newPlainProxy(target *url.URL) http.Handler {
+func newPlainProxy(target *url.URL) *httputil.ReverseProxy {
+	return newProxy(target, extractPeerIP, false)
+}
+
+func newProxy(target *url.URL, clientIP func(*http.Request) string, trustedOrigin bool) *httputil.ReverseProxy {
 	return &httputil.ReverseProxy{
 		// Streaming and trailers come for free: ReverseProxy flushes
 		// immediately when the response has no Content-Length (which gRPC
@@ -217,13 +222,13 @@ func newPlainProxy(target *url.URL) http.Handler {
 		Director: func(req *http.Request) {
 			origHost := req.Host
 			scheme := "http"
-			if req.TLS != nil {
+			if trustedOrigin || req.TLS != nil {
 				scheme = "https"
 			}
 			// Derive the client IP BEFORE rewriting the forwarding headers,
 			// honouring an upstream X-Forwarded-For / CF-Connecting-IP so the
 			// real client survives when hulation sits behind a front proxy/CDN.
-			peerIP := extractPeerIP(req)
+			peerIP := clientIP(req)
 			req.URL.Scheme = target.Scheme
 			req.URL.Host = target.Host
 			// Path left intact. Set the forwarding headers authoritatively, following
@@ -243,6 +248,9 @@ func newPlainProxy(target *url.URL) http.Handler {
 			// `Forwarded` header so a client can't smuggle a conflicting
 			// for/host/proto through an upstream that prefers it.
 			req.Header.Del("Forwarded")
+			if trustedOrigin {
+				req.Header.Del("CF-Connecting-IP")
+			}
 			// The relay routes by path and ignores Host; send the upstream's
 			// own host so a vhosted target resolves correctly.
 			req.Host = target.Host
@@ -271,7 +279,8 @@ func registerProxies(srv *unified.Server, cfg *config.Config) {
 	if srv == nil || cfg == nil {
 		return
 	}
-	routes := compileProxyRoutes(cfg.Proxies)
+	trustedOrigin := cfg.OriginProxySocket != ""
+	routes := compileProxyRoutes(cfg.Proxies, cfg.GetCloudflareIPs(), trustedOrigin)
 	proxyOnly := compileProxyOnlyHosts(cfg.Servers)
 	if len(routes) == 0 && len(proxyOnly) == 0 {
 		return
@@ -310,7 +319,10 @@ func registerProxies(srv *unified.Server, cfg *config.Config) {
 // compileProxyRoutes validates and compiles `proxies:` config entries into
 // matchers, logging and skipping any that are malformed. Split out from
 // registerProxies so the validation is unit-testable without a live server.
-func compileProxyRoutes(proxies []*config.Proxy) []*proxyRoute {
+func compileProxyRoutes(proxies []*config.Proxy, edgeRanges *config.CloudflareIPRanges, trustedOrigin bool) []*proxyRoute {
+	peerIP := func(req *http.Request) string {
+		return privateProxyIP(req, edgeRanges, trustedOrigin)
+	}
 	var routes []*proxyRoute
 	// by_domain → target of the grpc route that claimed it, for duplicate
 	// detection below.
@@ -372,9 +384,36 @@ func compileProxyRoutes(proxies []*config.Proxy) []*proxyRoute {
 			log.Errorf("proxy: invalid target %q: %v", targetRaw, err)
 			continue
 		}
-		// httputil.ReverseProxy only speaks http/https.
+		if target.Scheme == "unix" {
+			if p.GRPC || !strings.HasPrefix(targetRaw, "unix:///") ||
+				target.Host != "" || target.User != nil || target.Path == "/" ||
+				!filepath.IsAbs(target.Path) || filepath.Clean(target.Path) != target.Path ||
+				strings.IndexByte(target.Path, 0) >= 0 || target.RawPath != "" ||
+				target.RawQuery != "" || target.ForceQuery || strings.Contains(targetRaw, "#") {
+				log.Errorf("proxy: invalid HTTP Unix socket target %q; skipping", targetRaw)
+				continue
+			}
+			socket := target.Path
+			proxy := newProxy(&url.URL{Scheme: "http", Host: "localhost"}, peerIP, trustedOrigin)
+			transport := http.DefaultTransport.(*http.Transport).Clone()
+			transport.Proxy = nil
+			transport.ForceAttemptHTTP2 = false
+			dialer := &net.Dialer{Timeout: 30 * time.Second}
+			transport.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
+				return dialer.DialContext(ctx, "unix", socket)
+			}
+			proxy.Transport = transport
+			routes = append(routes, &proxyRoute{
+				byDomain: domain,
+				byPath:   path,
+				handler:  proxy,
+			})
+			log.Infof("Proxy route: by_domain=%q by_path=%q via Unix socket %q", domain, path, socket)
+			continue
+		}
+
 		if target.Scheme != "http" && target.Scheme != "https" {
-			log.Errorf("proxy: target %q must use http:// or https:// (got scheme %q); skipping", targetRaw, target.Scheme)
+			log.Errorf("proxy: target %q must use http://, https://, or unix:/// (got scheme %q); skipping", targetRaw, target.Scheme)
 			continue
 		}
 		if target.Host == "" {
@@ -394,17 +433,47 @@ func compileProxyRoutes(proxies []*config.Proxy) []*proxyRoute {
 			log.Errorf("proxy: target %q must be scheme://host[:port] with no path/query/fragment (the request path is forwarded as-is); skipping", targetRaw)
 			continue
 		}
+		proxy := newPlainProxy(target)
+		if trustedOrigin {
+			proxy = newProxy(target, peerIP, true)
+		}
 		routes = append(routes, &proxyRoute{
 			byDomain: domain,
 			byPath:   path,
 			grpc:     p.GRPC,
-			handler:  newPlainProxy(target),
+			handler:  proxy,
 		})
 		// Redacted() is defensive (userinfo is rejected above) — keeps any future
 		// credential-bearing string from reaching the log.
 		log.Infof("Proxy route: by_domain=%q by_path=%q grpc=%v → %s (path preserved)", domain, path, p.GRPC, target.Redacted())
 	}
 	return routes
+}
+
+func privateProxyIP(req *http.Request, edgeRanges *config.CloudflareIPRanges, trustedOrigin bool) string {
+	if trustedOrigin || (edgeRanges != nil && edgeRanges.ContainsString(req.RemoteAddr)) {
+		if ip := singleProxyIP(req, "CF-Connecting-IP"); ip != nil {
+			return ip.String()
+		}
+	}
+	if trustedOrigin {
+		if ip := singleProxyIP(req, "X-Real-IP"); ip != nil {
+			return ip.String()
+		}
+	}
+	host, _, err := net.SplitHostPort(req.RemoteAddr)
+	if err == nil {
+		return host
+	}
+	return req.RemoteAddr
+}
+
+func singleProxyIP(req *http.Request, header string) net.IP {
+	values := req.Header.Values(header)
+	if len(values) != 1 {
+		return nil
+	}
+	return net.ParseIP(values[0])
 }
 
 // proxyDispatch routes r to a matching proxy and reports whether it handled the

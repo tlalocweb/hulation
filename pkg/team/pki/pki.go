@@ -7,9 +7,12 @@
 package pki
 
 import (
+	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rand"
+	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
@@ -42,7 +45,7 @@ const (
 type CA struct {
 	Cert    *x509.Certificate
 	CertPEM []byte
-	Key     *ecdsa.PrivateKey
+	Key     crypto.Signer
 	KeyPEM  []byte
 }
 
@@ -63,6 +66,8 @@ type Bundle struct {
 	CAPool    *x509.CertPool
 	Cert      []byte
 	Key       []byte
+
+	postQuantum bool
 }
 
 // GenerateCA mints a fresh ECDSA P-256 self-signed CA scoped to a
@@ -70,6 +75,15 @@ type Bundle struct {
 // different Teams cannot have certs that look interchangeable to a
 // future federation layer.
 func GenerateCA(teamID string, validity time.Duration) (*CA, error) {
+	return generateCA(teamID, validity, false)
+}
+
+// GeneratePostQuantumCA mints an ML-DSA-87 Team CA.
+func GeneratePostQuantumCA(teamID string, validity time.Duration) (*CA, error) {
+	return generateCA(teamID, validity, true)
+}
+
+func generateCA(teamID string, validity time.Duration, postQuantum bool) (*CA, error) {
 	if teamID == "" {
 		return nil, errors.New("teamID is required")
 	}
@@ -77,7 +91,7 @@ func GenerateCA(teamID string, validity time.Duration) (*CA, error) {
 		validity = DefaultValidity
 	}
 
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	key, err := generateSigningKey(postQuantum)
 	if err != nil {
 		return nil, fmt.Errorf("ca key: %w", err)
 	}
@@ -104,7 +118,7 @@ func GenerateCA(teamID string, validity time.Duration) (*CA, error) {
 		DNSNames:              []string{teamID + SANInternalSuffix},
 	}
 
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, key.Public(), key)
 	if err != nil {
 		return nil, fmt.Errorf("ca create: %w", err)
 	}
@@ -113,7 +127,7 @@ func GenerateCA(teamID string, validity time.Duration) (*CA, error) {
 		return nil, fmt.Errorf("ca reparse: %w", err)
 	}
 
-	keyDER, err := x509.MarshalECPrivateKey(key)
+	keyPEM, err := encodeSigningKey(key)
 	if err != nil {
 		return nil, fmt.Errorf("ca key marshal: %w", err)
 	}
@@ -122,7 +136,7 @@ func GenerateCA(teamID string, validity time.Duration) (*CA, error) {
 		Cert:    cert,
 		CertPEM: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}),
 		Key:     key,
-		KeyPEM:  pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER}),
+		KeyPEM:  keyPEM,
 	}, nil
 }
 
@@ -143,7 +157,8 @@ func GenerateNodeCert(ca *CA, teamID, nodeID, hostname string, validity time.Dur
 		validity = DefaultValidity
 	}
 
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	_, postQuantum := ca.Key.(*mldsa.PrivateKey)
+	key, err := generateSigningKey(postQuantum)
 	if err != nil {
 		return nil, fmt.Errorf("node key: %w", err)
 	}
@@ -180,12 +195,15 @@ func GenerateNodeCert(ca *CA, teamID, nodeID, hostname string, validity time.Dur
 		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth, x509.ExtKeyUsageServerAuth},
 		DNSNames:    dns,
 	}
+	if postQuantum {
+		tmpl.KeyUsage = x509.KeyUsageDigitalSignature
+	}
 
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, ca.Cert, &key.PublicKey, ca.Key)
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, ca.Cert, key.Public(), ca.Key)
 	if err != nil {
 		return nil, fmt.Errorf("node create: %w", err)
 	}
-	keyDER, err := x509.MarshalECPrivateKey(key)
+	keyPEM, err := encodeSigningKey(key)
 	if err != nil {
 		return nil, fmt.Errorf("node key marshal: %w", err)
 	}
@@ -193,8 +211,30 @@ func GenerateNodeCert(ca *CA, teamID, nodeID, hostname string, validity time.Dur
 	return &NodeCert{
 		NodeID:  nodeID,
 		CertPEM: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}),
-		KeyPEM:  pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER}),
+		KeyPEM:  keyPEM,
 	}, nil
+}
+
+func generateSigningKey(postQuantum bool) (crypto.Signer, error) {
+	if postQuantum {
+		return mldsa.GenerateKey(mldsa.MLDSA87())
+	}
+	return ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+}
+
+func encodeSigningKey(key crypto.Signer) ([]byte, error) {
+	if classical, ok := key.(*ecdsa.PrivateKey); ok {
+		der, err := x509.MarshalECPrivateKey(classical)
+		if err != nil {
+			return nil, err
+		}
+		return pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: der}), nil
+	}
+	der, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		return nil, err
+	}
+	return pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}), nil
 }
 
 // GenerateBootstrapToken returns BootstrapTokenBytes random bytes
@@ -226,29 +266,60 @@ func LoadBundle(caCertPath, nodeCertPath, nodeKeyPath string) (*Bundle, error) {
 		return nil, fmt.Errorf("read node key %s: %w", nodeKeyPath, err)
 	}
 
-	pool := x509.NewCertPool()
-	if !pool.AppendCertsFromPEM(caPEM) {
-		return nil, fmt.Errorf("ca cert %s contains no valid CERTIFICATE blocks", caCertPath)
-	}
-
 	leaf, err := parseLeaf(certPEM)
 	if err != nil {
 		return nil, fmt.Errorf("parse node cert %s: %w", nodeCertPath, err)
+	}
+	_, postQuantumKey := leaf.PublicKey.(*mldsa.PublicKey)
+	postQuantum := postQuantumKey || leaf.SignatureAlgorithm == x509.MLDSA87
+	var pool *x509.CertPool
+	if postQuantum {
+		pool, err = PostQuantumRoots(caPEM)
+		if err != nil {
+			return nil, fmt.Errorf("load CA bundle %s: %w", caCertPath, err)
+		}
+	} else {
+		pool = x509.NewCertPool()
+		if !pool.AppendCertsFromPEM(caPEM) {
+			return nil, fmt.Errorf("ca cert %s contains no valid CERTIFICATE blocks", caCertPath)
+		}
 	}
 	opts := x509.VerifyOptions{
 		Roots:     pool,
 		KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth, x509.ExtKeyUsageServerAuth},
 	}
-	if _, err := leaf.Verify(opts); err != nil {
+	chains, err := leaf.Verify(opts)
+	if err != nil {
 		return nil, fmt.Errorf("node cert is not signed by ca cert: %w", err)
+	}
+	if postQuantum {
+		pair, err := tls.X509KeyPair(certPEM, keyPEM)
+		if err != nil {
+			return nil, fmt.Errorf("parse post-quantum node identity: %w", err)
+		}
+		if err := ValidatePostQuantumCertificate(&pair); err != nil {
+			return nil, err
+		}
+		if err := VerifyPostQuantumPeer(tls.ConnectionState{
+			PeerCertificates: []*x509.Certificate{leaf},
+			VerifiedChains:   chains,
+		}); err != nil {
+			return nil, err
+		}
 	}
 
 	return &Bundle{
-		CACertPEM: caPEM,
-		CAPool:    pool,
-		Cert:      certPEM,
-		Key:       keyPEM,
+		CACertPEM:   caPEM,
+		CAPool:      pool,
+		Cert:        certPEM,
+		Key:         keyPEM,
+		postQuantum: postQuantum,
 	}, nil
+}
+
+// PostQuantum reports whether the loaded team identity requires the ML-DSA-87 profile.
+func (b *Bundle) PostQuantum() bool {
+	return b.postQuantum
 }
 
 // WriteBundle dumps a CA + a list of node certs into a directory

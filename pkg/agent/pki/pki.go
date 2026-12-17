@@ -10,8 +10,10 @@
 package pki
 
 import (
+	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
@@ -38,7 +40,7 @@ const AgentSubjectPrefix = "agent:"
 type CA struct {
 	Cert    *x509.Certificate
 	CertPEM []byte
-	Key     *ecdsa.PrivateKey
+	Key     crypto.Signer
 	KeyPEM  []byte
 }
 
@@ -55,13 +57,17 @@ type AgentCert struct {
 // applies to the CA itself; per-agent leaf certs sign under it with
 // possibly-shorter validities.
 func NewAgentCA(validity time.Duration) (*CA, error) {
+	return newClientCA(validity, false)
+}
+
+func newClientCA(validity time.Duration, postQuantum bool) (*CA, error) {
 	if validity <= 0 {
 		validity = DefaultValidity
 	}
 
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	key, err := generateClientKey(postQuantum)
 	if err != nil {
-		return nil, fmt.Errorf("agent ca key: %w", err)
+		return nil, fmt.Errorf("generate build client CA key: %w", err)
 	}
 	serial, err := randomSerial()
 	if err != nil {
@@ -83,7 +89,7 @@ func NewAgentCA(validity time.Duration) (*CA, error) {
 		MaxPathLen:            1,
 	}
 
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, key.Public(), key)
 	if err != nil {
 		return nil, fmt.Errorf("agent ca create: %w", err)
 	}
@@ -91,16 +97,16 @@ func NewAgentCA(validity time.Duration) (*CA, error) {
 	if err != nil {
 		return nil, fmt.Errorf("agent ca reparse: %w", err)
 	}
-	keyDER, err := x509.MarshalECPrivateKey(key)
+	keyPEM, err := encodeClientKey(key)
 	if err != nil {
-		return nil, fmt.Errorf("agent ca key marshal: %w", err)
+		return nil, fmt.Errorf("encode build client CA key: %w", err)
 	}
 
 	return &CA{
 		Cert:    cert,
 		CertPEM: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}),
 		Key:     key,
-		KeyPEM:  pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER}),
+		KeyPEM:  keyPEM,
 	}, nil
 }
 
@@ -118,9 +124,10 @@ func GenerateAgentCert(ca *CA, agentID string, validity time.Duration) (*AgentCe
 		validity = DefaultValidity
 	}
 
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	postQuantum := ca.isPostQuantum()
+	key, err := generateClientKey(postQuantum)
 	if err != nil {
-		return nil, fmt.Errorf("agent leaf key: %w", err)
+		return nil, fmt.Errorf("generate build client leaf key: %w", err)
 	}
 	serial, err := randomSerial()
 	if err != nil {
@@ -140,20 +147,50 @@ func GenerateAgentCert(ca *CA, agentID string, validity time.Duration) (*AgentCe
 		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
 	}
 
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, ca.Cert, &key.PublicKey, ca.Key)
+	if postQuantum {
+		tmpl.KeyUsage = x509.KeyUsageDigitalSignature
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, ca.Cert, key.Public(), ca.Key)
 	if err != nil {
 		return nil, fmt.Errorf("agent cert create: %w", err)
 	}
-	keyDER, err := x509.MarshalECPrivateKey(key)
+	keyPEM, err := encodeClientKey(key)
 	if err != nil {
-		return nil, fmt.Errorf("agent leaf key marshal: %w", err)
+		return nil, fmt.Errorf("encode build client leaf key: %w", err)
 	}
 
 	return &AgentCert{
 		AgentID: agentID,
 		CertPEM: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}),
-		KeyPEM:  pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER}),
+		KeyPEM:  keyPEM,
 	}, nil
+}
+
+func (ca *CA) isPostQuantum() bool {
+	key, ok := ca.Cert.PublicKey.(*mldsa.PublicKey)
+	return ok && key.Parameters() == mldsa.MLDSA87() && ca.Cert.SignatureAlgorithm == x509.MLDSA87
+}
+
+func generateClientKey(postQuantum bool) (crypto.Signer, error) {
+	if postQuantum {
+		return mldsa.GenerateKey(mldsa.MLDSA87())
+	}
+	return ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+}
+
+func encodeClientKey(key crypto.Signer) ([]byte, error) {
+	if classical, ok := key.(*ecdsa.PrivateKey); ok {
+		der, err := x509.MarshalECPrivateKey(classical)
+		if err != nil {
+			return nil, err
+		}
+		return pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: der}), nil
+	}
+	der, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		return nil, err
+	}
+	return pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}), nil
 }
 
 // AgentIDFromCert pulls the agent ID out of the cert's subject CN.

@@ -88,7 +88,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: '1.25'
+          go-version-file: hulation/go.mod
           cache-dependency-path: hulation/go.sum
 
       - name: Install OS deps (jq, openssl, mkcert)
@@ -131,6 +131,14 @@ jobs:
           echo "TEST_SITE_SRC=${TEST_SITE_SRC}" >> .env
 
       # --- Run -----------------------------------------------------
+
+      - name: Test Rust client transports
+        working-directory: hulation
+        run: |
+          rustup toolchain install 1.95.0 --profile minimal
+          for manifest in */Cargo.toml; do
+            cargo +1.95.0 test --locked --manifest-path "$manifest"
+          done
 
       - name: Run E2E suite
         working-directory: hulation

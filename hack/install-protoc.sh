@@ -48,24 +48,61 @@ case "${OS}" in
     *) echo "error: unsupported OS ${OS}" >&2; exit 1 ;;
 esac
 
-# Install protoc
-if [ -x "${BIN_DIR}/protoc" ] && "${BIN_DIR}/protoc" --version 2>/dev/null | grep -q "${PROTOC_VERSION}"; then
-    echo "protoc ${PROTOC_VERSION} already installed"
-else
-    echo "Installing protoc ${PROTOC_VERSION}..."
-    if [ ! -f "${EXTERNAL_DIR}/protoc/${PROTOC_ZIP}" ]; then
-        curl -fSL \
-            "https://github.com/protocolbuffers/protobuf/releases/download/v${PROTOC_VERSION}/${PROTOC_ZIP}" \
-            -o "${EXTERNAL_DIR}/protoc/${PROTOC_ZIP}"
+install_protoc() (
+    set -euo pipefail
+    umask 077
+
+    local archive_name="$PROTOC_ZIP"
+    local digest staging archive cached header relative
+    digest=$(awk -v archive="$archive_name" '$2 == archive {print $1}' "${REPO_DIR}/protoc.sha512")
+    if [[ ! "$digest" =~ ^[0-9a-f]{128}$ ]]; then
+        printf 'No approved SHA-512 for %s\n' "$archive_name" >&2
+        exit 1
     fi
-    tmp="$(mktemp -d)"
-    trap "rm -rf '${tmp}'" EXIT
-    unzip -q -o "${EXTERNAL_DIR}/protoc/${PROTOC_ZIP}" -d "${tmp}"
-    mv -f "${tmp}/bin/protoc" "${BIN_DIR}/protoc"
-    chmod +x "${BIN_DIR}/protoc"
-    cp -R "${tmp}/include/"* "${BIN_DIR}/include/"
-    "${BIN_DIR}/protoc" --version
-fi
+
+    mkdir -p "${EXTERNAL_DIR}/protoc" "${BIN_DIR}/include"
+    staging=$(mktemp -d "${BIN_DIR}/protoc-install.XXXXXXXX")
+    trap 'rm -rf -- "$staging"' EXIT
+    archive="$staging/$archive_name"
+    cached="${EXTERNAL_DIR}/protoc/$archive_name"
+
+    verify_archive() {
+        if [[ "$OS" == Linux ]]; then
+            printf '%s  %s\n' "$digest" "$archive" | sha512sum -c >/dev/null 2>&1
+        else
+            printf '%s  %s\n' "$digest" "$archive" | shasum -a 512 -c >/dev/null 2>&1
+        fi
+    }
+
+    if [[ -f "$cached" ]]; then
+        cp "$cached" "$archive"
+    fi
+    if [[ ! -f "$archive" ]] || ! verify_archive; then
+        curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+            --output "$archive" \
+            "https://github.com/protocolbuffers/protobuf/releases/download/v${PROTOC_VERSION}/$archive_name"
+        if ! verify_archive; then
+            printf 'SHA-512 verification failed for %s\n' "$archive_name" >&2
+            exit 1
+        fi
+    fi
+
+    unzip -q "$archive" bin/protoc 'include/*' -d "$staging"
+    test -f "$staging/include/google/protobuf/timestamp.proto"
+    chmod 0755 "$staging/bin/protoc"
+    test "$("$staging/bin/protoc" --version)" = "libprotoc ${PROTOC_VERSION}"
+
+    while IFS= read -r -d '' header; do
+        relative=${header#"$staging/include/"}
+        mkdir -p "$(dirname "$BIN_DIR/include/$relative")"
+        mv -f "$header" "$BIN_DIR/include/$relative"
+    done < <(find "$staging/include" -type f -print0)
+    mv -f "$staging/bin/protoc" "$BIN_DIR/protoc"
+    mv -f "$archive" "$cached"
+    printf 'Installed protoc %s from the verified archive\n' "$PROTOC_VERSION"
+)
+
+install_protoc
 
 # Go plugins (installed via `go install`)
 if [ ! -x "${GO_BIN}" ]; then

@@ -1,8 +1,13 @@
 package pki
 
 import (
+	"crypto"
+	"crypto/mldsa"
+	"crypto/rand"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
+	"math/big"
 	"os"
 	"path/filepath"
 	"testing"
@@ -36,6 +41,85 @@ func TestGenerateCA_RoundTrips(t *testing.T) {
 func TestGenerateCA_RejectsEmptyTeamID(t *testing.T) {
 	if _, err := GenerateCA("", time.Hour); err == nil {
 		t.Fatal("expected error on empty teamID")
+	}
+}
+
+func TestPostQuantumBundleRequiresPostQuantumRoots(t *testing.T) {
+	ca, err := GeneratePostQuantumCA("team-pq", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := GenerateCA("team-legacy", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	node, err := GenerateNodeCert(ca, "team-pq", "east", "", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err := WriteBundle(dir, "team-pq", ca, []*NodeCert{node}, nil); err != nil {
+		t.Fatal(err)
+	}
+	identity := filepath.Join(dir, "east")
+	root := filepath.Join(identity, "ca.pem")
+	if err := os.WriteFile(root, append(ca.CertPEM, other.CertPEM...), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadBundle(root, filepath.Join(identity, "cert.pem"), filepath.Join(identity, "key.pem")); err == nil {
+		t.Fatal("post-quantum team bundle accepted classical trust material")
+	}
+}
+
+func TestVerifyPostQuantumPeerSeparatesClientAndAuthorityKeys(t *testing.T) {
+	ca, err := GeneratePostQuantumCA("client-trust", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	separate, err := mldsa.GenerateKey(mldsa.MLDSA87())
+	if err != nil {
+		t.Fatal(err)
+	}
+	roots := x509.NewCertPool()
+	roots.AddCert(ca.Cert)
+	now := time.Now()
+	template := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		NotBefore:    now.Add(-time.Minute),
+		NotAfter:     now.Add(time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+	}
+	for _, test := range []struct {
+		name string
+		key  crypto.PublicKey
+		pass bool
+	}{
+		{"separate key", separate.Public(), true},
+		{"authority key", ca.Key.Public(), false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			der, err := x509.CreateCertificate(rand.Reader, template, ca.Cert, test.key, ca.Key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			leaf, err := x509.ParseCertificate(der)
+			if err != nil {
+				t.Fatal(err)
+			}
+			chains, err := leaf.Verify(x509.VerifyOptions{
+				Roots: roots, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = VerifyPostQuantumPeer(tls.ConnectionState{
+				PeerCertificates: []*x509.Certificate{leaf}, VerifiedChains: chains,
+			})
+			if (err == nil) != test.pass {
+				t.Fatalf("unexpected client certificate verdict: %v", err)
+			}
+		})
 	}
 }
 

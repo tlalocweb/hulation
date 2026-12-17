@@ -2,14 +2,85 @@ package server
 
 import (
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/tlalocweb/hulation/config"
 )
+
+func TestAuthenticatedOriginProxyHeaders(t *testing.T) {
+	req := httptest.NewRequest(http.MethodGet, "http://cloud.mitosu.io/api", nil)
+	req.Header.Set("CF-Connecting-IP", "192.0.2.30")
+	req.Header.Set("X-Real-IP", "192.0.2.10")
+	req.Header.Set("X-Forwarded-For", "192.0.2.99")
+	req.Header.Set("X-Forwarded-Proto", "http")
+	proxy := newProxy(&url.URL{Scheme: "http", Host: "localhost"}, func(r *http.Request) string {
+		return privateProxyIP(r, nil, true)
+	}, true)
+	duplicate := req.Clone(req.Context())
+	duplicate.Header.Add("CF-Connecting-IP", "192.0.2.35")
+	proxy.Director(req)
+	proxy.Director(duplicate)
+	if req.Header.Get("X-Forwarded-Proto") != "https" || req.Header.Get("X-Forwarded-For") != "192.0.2.30" ||
+		req.Header.Get("X-Forwarded-Host") != "cloud.mitosu.io" || req.Header.Get("CF-Connecting-IP") != "" {
+		t.Fatalf("unexpected origin headers: %v", req.Header)
+	}
+	if duplicate.Header.Get("X-Forwarded-For") != "192.0.2.10" {
+		t.Fatalf("did not fall back to the observed address: %v", duplicate.Header)
+	}
+}
+
+func TestUnixProxyPreservesPortalRequest(t *testing.T) {
+	dir, err := os.MkdirTemp("/tmp", "local-proxy-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	socket := filepath.Join(dir, "api.sock")
+	listener, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	backend := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.RequestURI() != "/oauth/google/callback?state=a%2Bb" ||
+			r.Header.Get("Cookie") != "session=fixture" ||
+			r.Header.Get("X-Real-IP") != "192.0.2.10" ||
+			r.Header.Get("X-Forwarded-Host") != "portal.example.com" ||
+			r.Header.Get("X-Forwarded-Proto") != "https" {
+			http.Error(w, "incorrect request", http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Location", "/account")
+		w.Header().Add("Set-Cookie", "session=new; HttpOnly; Secure")
+		w.WriteHeader(http.StatusFound)
+	})}
+	go func() { _ = backend.Serve(listener) }()
+	defer backend.Close()
+
+	routes := compileProxyRoutes([]*config.Proxy{{
+		Target: "unix://" + socket, ByDomain: "portal.example.com", ByPath: "/oauth",
+	}}, nil, false)
+	if len(routes) != 1 {
+		t.Fatalf("expected one Unix route, got %d", len(routes))
+	}
+	req := httptest.NewRequest(http.MethodGet, "https://portal.example.com/oauth/google/callback?state=a%2Bb", nil)
+	req.RemoteAddr = "192.0.2.10:12345"
+	req.Header.Set("Cookie", "session=fixture")
+	req.Header.Set("X-Forwarded-For", "192.0.2.20")
+	req.Header.Set("CF-Connecting-IP", "192.0.2.30")
+	rec := httptest.NewRecorder()
+	routes[0].handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusFound || rec.Header().Get("Location") != "/account" ||
+		rec.Header().Get("Set-Cookie") != "session=new; HttpOnly; Secure" {
+		t.Fatalf("unexpected response %d %v", rec.Code, rec.Header())
+	}
+}
 
 // The relay signs over method+path, so the proxy MUST forward the path (and
 // query) byte-for-byte — no prefix stripping like the backend-container proxy.
@@ -105,7 +176,7 @@ func TestCompileProxyRoutes(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			routes := compileProxyRoutes([]*config.Proxy{tc.in})
+			routes := compileProxyRoutes([]*config.Proxy{tc.in}, nil, false)
 			if len(routes) != tc.wantN {
 				t.Fatalf("got %d routes, want %d", len(routes), tc.wantN)
 			}
@@ -120,7 +191,7 @@ func TestCompileProxyRoutes(t *testing.T) {
 		})
 	}
 	// A nil entry is skipped without panicking.
-	if n := len(compileProxyRoutes([]*config.Proxy{nil})); n != 0 {
+	if n := len(compileProxyRoutes([]*config.Proxy{nil}, nil, false)); n != 0 {
 		t.Errorf("nil entry: got %d routes, want 0", n)
 	}
 }
@@ -355,12 +426,12 @@ func TestProxyRouteMatchesHost(t *testing.T) {
 func TestProxyRouteMatchesPath(t *testing.T) {
 	rt := &proxyRoute{byPath: "/relay"}
 	cases := map[string]bool{
-		"/relay":            true, // exact
-		"/relay/v1/push":    true, // under prefix
-		"/relay/":           true,
-		"/relayed":          false, // not a path segment boundary
-		"/other":            false,
-		"/v1/relay":         false,
+		"/relay":         true, // exact
+		"/relay/v1/push": true, // under prefix
+		"/relay/":        true,
+		"/relayed":       false, // not a path segment boundary
+		"/other":         false,
+		"/v1/relay":      false,
 	}
 	for p, want := range cases {
 		req := httptest.NewRequest("GET", "https://x.test"+p, nil)

@@ -14,6 +14,8 @@ use std::path::Path;
 pub struct AgentConfig {
     pub agent: AgentIdentity,
     pub sites: BTreeMap<String, SiteAllow>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub post_quantum_tls: bool,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -158,6 +160,7 @@ sites:
     fn parses_sample() {
         let cfg: AgentConfig = serde_yaml::from_str(SAMPLE).expect("parse");
         cfg.validate().expect("validation");
+        assert!(!cfg.post_quantum_tls);
         assert_eq!(cfg.agent.id, "testid123");
         assert_eq!(cfg.is_allowed("gravhl", "build"), Some(""));
         assert_eq!(cfg.is_allowed("gravhl", "staging-build"), Some("OPT1,OPT2"));

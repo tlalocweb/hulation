@@ -146,13 +146,18 @@ func runGenTeamCertsCmd(args []string) {
 	teamID := fs.String("team-id", "", "team UUID (auto-generated if empty)")
 	validity := fs.String("validity", "8760h", "per-cert validity (Go duration)")
 	out := fs.String("out", "./team-bundles", "output directory for the bundle")
+	postQuantum := fs.Bool("post-quantum", false, "generate ML-DSA-87 team certificates")
 	_ = fs.Parse(args)
 
 	ids := splitCSV(*nodes)
 	if len(ids) == 0 {
 		keyFatalf("genteamcerts: --nodes is required (comma-separated node ids)")
 	}
-	res, err := keytool.GenTeamCerts(ids, *teamID, *validity, *out)
+	generate := keytool.GenTeamCerts
+	if *postQuantum {
+		generate = keytool.GenPostQuantumTeamCerts
+	}
+	res, err := generate(ids, *teamID, *validity, *out)
 	if err != nil {
 		keyFatalf("genteamcerts: %v", err)
 	}

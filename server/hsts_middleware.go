@@ -36,7 +36,7 @@ func hstsMiddleware(cfg *config.Config) func(http.Handler) http.Handler {
 			// Non-TLS request → no header. Lets the HTTP-redirect
 			// path keep working without an HSTS-on-HTTP warning in
 			// scanners that flag that pattern.
-			if r.TLS == nil {
+			if r.TLS == nil && (cfg == nil || cfg.OriginProxySocket == "") {
 				next.ServeHTTP(w, r)
 				return
 			}

@@ -27,6 +27,15 @@ type TeamCertsResult struct {
 // Moved out of hulactl so the `hula genteamcerts` subcommand can call it; the
 // cert primitives live in pkg/team/pki.
 func GenTeamCerts(nodeIDs []string, teamID, validityStr, outDir string) (TeamCertsResult, error) {
+	return genTeamCerts(nodeIDs, teamID, validityStr, outDir, false)
+}
+
+// GenPostQuantumTeamCerts writes an ML-DSA-87 team bundle.
+func GenPostQuantumTeamCerts(nodeIDs []string, teamID, validityStr, outDir string) (TeamCertsResult, error) {
+	return genTeamCerts(nodeIDs, teamID, validityStr, outDir, true)
+}
+
+func genTeamCerts(nodeIDs []string, teamID, validityStr, outDir string, postQuantum bool) (TeamCertsResult, error) {
 	if len(nodeIDs) == 0 {
 		return TeamCertsResult{}, fmt.Errorf("at least one node id is required (--nodes)")
 	}
@@ -41,7 +50,11 @@ func GenTeamCerts(nodeIDs []string, teamID, validityStr, outDir string) (TeamCer
 		outDir = "./team-bundles"
 	}
 
-	ca, err := pki.GenerateCA(teamID, validity)
+	generateCA := pki.GenerateCA
+	if postQuantum {
+		generateCA = pki.GeneratePostQuantumCA
+	}
+	ca, err := generateCA(teamID, validity)
 	if err != nil {
 		return TeamCertsResult{}, fmt.Errorf("generate CA: %w", err)
 	}

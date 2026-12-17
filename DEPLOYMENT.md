@@ -163,6 +163,11 @@ CLOUDFLARE_ZONE_ID_hula=73453a...
 ```
 
 The API token and zone ID can be the same across all entries if they share the same Cloudflare zone and token.
+Hula sends Cloudflare Origin CA and DDNS API tokens over verified TLS 1.3
+with `X25519MLKEM768`. Both clients stop on redirects. Any TLS proxy for
+these requests must support the same profile.
+Hula checks the leaf’s validity, key profile, and coverage of the configured
+hostname and aliases before using a cached certificate or saving a renewal.
 
 **SNI-based certificate selection:**
 
@@ -189,6 +194,78 @@ ssl:
     -----BEGIN PRIVATE KEY-----
     ...
 ```
+
+### Post-quantum server certificates
+
+Go 1.27 supports ML-DSA certificates in TLS 1.3. Load a leaf-first PEM chain
+and a seed-only PKCS#8 private key through the existing `cert` and `key`
+settings. For an OpenSSL key that contains both the seed and the expanded
+key, export the seed to a separate file in a private directory.
+
+```bash
+umask 077
+openssl pkey -in server-generated.key -provparam ml-dsa.output_formats=seed-only \
+  -out server.key
+```
+
+Require ML-DSA-87 and X25519MLKEM768 on the Hula HTTPS listener with these settings.
+
+```yaml
+post_quantum_tls: true
+hula_ssl:
+  cert: /etc/hula/tls/server.pem
+  key: /etc/hula/tls/server.key
+```
+
+You can also configure static certificates in `servers[].ssl`. Every server
+certificate on this listener must have an ML-DSA-87 key and issuer signature,
+including every certificate in a supplied chain. TLS 1.3 and fresh handshakes
+are required. Clients must trust the issuing CA. Use a separate key for
+each server or client identity. An endpoint key must differ from the
+keys of its issuing authorities and all pinned CAs, including roots
+retained during rotation.
+
+With this setting, Hula creates a dedicated ML-DSA-87 build client authority
+and adds `post_quantum_tls: true` to the issued build client configuration.
+Supply the serving certificate's CA with `--extra-ca /path/to/server-ca.pem`
+when starting a build client with that profile. The client requires TLS 1.3,
+X25519MLKEM768, AES-256-GCM, and ML-DSA-87 certificates. Use a separate
+authority for the server certificate and the build client certificates.
+
+For a fresh team, use `hula genteamcerts --post-quantum --nodes east,west`
+to generate a dedicated ML-DSA-87 CA and per-node identities. Configure
+each node with its own `team.pki` bundle and keep the CA private key offline.
+Hula requires hybrid TLS 1.3 and a verified ML-DSA-87 chain in both
+directions on that team channel. The listener requires an ML-DSA-87 team
+bundle when `post_quantum_tls` is enabled. The certificate tool also
+supports classical team bundles for existing external deployments.
+
+Cloudflare Origin CA's certificate request API offers RSA and ECC origin
+certificates. For ML-DSA, issue the server certificate from a private CA and
+upload only that CA's public root to Cloudflare Custom Origin Trust Store.
+The trust store applies to the zone, so check all Full (strict) origins
+before changing it. Cloudflare Authenticated Origin Pulls uses a separate
+client identity when mutual TLS is required.
+[ML-DSA setup at Cloudflare](https://developers.cloudflare.com/ssl/post-quantum-cryptography/pqc-to-origin/)
+
+Cloudflare plans to add ML-DSA issuance to Origin CA in January 2027.
+Hula's current Origin CA provisioner uses the published RSA and ECC
+request types. The static ML-DSA setup above is available today.
+[Origin CA roadmap](https://blog.cloudflare.com/pq-your-domain/#coming-soon-pq-origin-ca)
+
+For a native Hula administration endpoint, give `hulactl` the serving CA
+when authenticating. Use the hostname present in the serving certificate.
+
+```bash
+hulactl --post-quantum-ca /etc/hula/tls/server-ca.pem auth https://admin.example.com
+```
+
+Successful login saves the CA path as `post_quantum_ca` alongside the
+server's token in the owner-only `hulactl.yaml`. The setting applies to
+REST, gRPC, login and password setup. The client checks the endpoint hostname, the private
+CA bundle and every presented certificate. It requires TLS 1.3 with
+X25519MLKEM768 and keeps requests on the configured HTTPS origin. Go
+selects the TLS 1.3 record cipher for this native route.
 
 ### Local development TLS (dev CA)
 
@@ -330,10 +407,18 @@ admin:
   totp_required: false            # optional
 ```
 
-The `admin` user is the break-glass account: always present, authenticates
-via username + argon2id password, and receives admin privileges. TOTP is
-enforceable via `admin.totp_required: true` and enrolled via the
-`AuthService.TotpSetup` RPC (or the legacy `/api/auth/totp/setup`).
+The built-in administrator signs in with OPAQUE. For a new installation, add
+empty `opaque.oprf_seed` and `opaque.ake_secret` fields to the protected config
+file. Run `hula opaque-seed-update -c /path/to/config.yaml` as the config owner,
+then start Hula and register the password with `hulactl set-password`. Hula
+preserves the config file mode when writing the keys. Keep the configuration
+and its backups readable only by the service and its operator. Existing
+password records depend on both keys.
+
+Set `admin.totp_required: true` to require TOTP. Enroll it through
+`AuthService.TotpSetup` or the legacy `/api/auth/totp/setup` endpoint.
+Deployments where an upstream handles sign-in can set `opaque.disabled: true`
+and restart Hula to disable its local password login and registration.
 
 ### SSO via OIDC (Google / GitHub / Microsoft)
 

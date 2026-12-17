@@ -5,10 +5,9 @@
 //! client and gets back a parsed response or a structured
 //! ClientError that the HLAP layer maps to an err envelope.
 //!
-//! Server-cert verification uses system roots + the optional CA in
-//! the agent yaml + any operator-supplied `--extra-ca` files
-//! (additive). Client-cert auth presents the agent's leaf via
-//! reqwest::Identity. SNI / hostname pinning follows
+//! Server verification uses explicitly configured roots. The managed
+//! profile requires a serving CA supplied with `--extra-ca`.
+//! SNI and hostname verification follow
 //! `cfg.agent.hula_host`; the URL we build always uses that host,
 //! and `--resolve` overrides DNS lookups at the socket layer
 //! without touching SNI.
@@ -20,10 +19,7 @@ use serde::Deserialize;
 
 use crate::config::AgentConfig;
 
-/// Operator overrides applied at HulaClient construction. None of
-/// these are required; they cover environments where hula sits
-/// behind a load balancer, on a non-default port, or behind a
-/// private CA (staging deployments, e2e harnesses, etc.).
+/// Serving CA files and optional DNS overrides for the Hula connection.
 #[derive(Default, Debug)]
 pub struct ClientOverrides {
     /// DNS overrides — domain → IP:port. Forwarded to reqwest's
@@ -31,9 +27,8 @@ pub struct ClientOverrides {
     /// continues to use the URL's hostname so server certs validate
     /// against the canonical name.
     pub resolves: Vec<(String, SocketAddr)>,
-    /// Extra CA certificate files (PEM). Each is loaded and added
-    /// to reqwest's trust roots in addition to system roots and
-    /// the CA in the agent yaml.
+    /// PEM trust bundles for the serving certificates.
+    /// Required for the managed TLS profile.
     pub extra_ca_paths: Vec<PathBuf>,
 }
 
@@ -123,12 +118,7 @@ impl HulaClient {
         }
         bundle.push_str(&cfg.agent.mtls.key);
 
-        let identity = reqwest::Identity::from_pem(bundle.as_bytes())
-            .map_err(|e| ClientError::Build(format!("identity: {}", e)))?;
-
         let mut builder = reqwest::Client::builder()
-            .use_rustls_tls()
-            .identity(identity)
             // Don't follow redirects — internal endpoints shouldn't
             // ever 30x, and a 30x would mask permission/routing bugs.
             .redirect(reqwest::redirect::Policy::none())
@@ -137,23 +127,42 @@ impl HulaClient {
             // wedged listener early without affecting normal flow.
             .timeout(std::time::Duration::from_secs(30));
 
+        let mut roots = Vec::with_capacity(1 + overrides.extra_ca_paths.len());
         if !cfg.agent.mtls.ca.trim().is_empty() {
             let ca = reqwest::Certificate::from_pem(cfg.agent.mtls.ca.as_bytes())
                 .map_err(|e| ClientError::Build(format!("ca: {}", e)))?;
-            builder = builder.add_root_certificate(ca);
+            roots.push(ca);
         }
 
         // Operator-supplied additional trust roots. Read once at
         // construction; we don't re-read on signal because
         // hula-agent is short-lived and the operator can restart it
         // when the trust store changes.
+        let mut managed_roots = Vec::new();
         for path in &overrides.extra_ca_paths {
             let pem = std::fs::read(path)
                 .map_err(|e| ClientError::Build(format!("read {}: {}", path.display(), e)))?;
+            if cfg.post_quantum_tls {
+                managed_roots.push(pem);
+                continue;
+            }
             let ca = reqwest::Certificate::from_pem(&pem)
                 .map_err(|e| ClientError::Build(format!("parse {}: {}", path.display(), e)))?;
-            builder = builder.add_root_certificate(ca);
+            roots.push(ca);
         }
+
+        builder = if cfg.post_quantum_tls {
+            let tls = crate::managed_tls::client_config(bundle.as_bytes(), &managed_roots)
+                .map_err(|error| ClientError::Build(error.to_string()))?;
+            builder.tls_backend_preconfigured(tls)
+        } else {
+            let identity = reqwest::Identity::from_pem(bundle.as_bytes())
+                .map_err(|e| ClientError::Build(format!("identity: {}", e)))?;
+            builder
+                .tls_backend_rustls()
+                .identity(identity)
+                .tls_certs_only(roots)
+        };
 
         // DNS overrides. Applied per-domain; SNI and Host header
         // continue to use the URL's hostname so the cert SAN check

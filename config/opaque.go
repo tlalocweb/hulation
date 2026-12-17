@@ -3,14 +3,16 @@ package config
 // OPAQUEConfig carries the operator-pinned key material for the
 // OPAQUE PAKE subsystem (pkg/auth/opaque).
 //
-// Both fields are base64-encoded (raw or padded, url-safe or std
-// alphabet — pkg/auth/opaque.tryDecode is permissive). When unset,
-// hula generates fresh values at boot and logs them ONCE with a
-// loud WRN so the operator can paste them into config or env.
+// Key material is base64-encoded. An enabled instance without pinned
+// keys generates temporary material at startup. Provision both keys
+// with hula opaque-seed-update before registering persistent accounts.
 //
 // IMPORTANT: changing either of these invalidates every existing
 // OPAQUE record. Treat them as part of the server's identity.
 type OPAQUEConfig struct {
+	// Disabled skips local password authentication on this instance.
+	Disabled bool `yaml:"disabled,omitempty"`
+
 	// OPRFSeed is 64 bytes (Ristretto255-SHA512 default). Env-bound
 	// to HULA_OPAQUE_OPRF_SEED, which wins over yaml.
 	OPRFSeed string `yaml:"oprf_seed,omitempty" env:"HULA_OPAQUE_OPRF_SEED"`

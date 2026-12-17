@@ -20,6 +20,7 @@ import (
 
 	"github.com/tlalocweb/hulation/log"
 	"github.com/tlalocweb/hulation/pkg/server/static"
+	"github.com/tlalocweb/hulation/pkg/team/pki"
 	"github.com/tlalocweb/hulation/pkg/tune"
 )
 
@@ -57,6 +58,8 @@ type Server struct {
 	httpServer             *http.Server
 	httpRedirectServer     *http.Server // HTTP server that redirects to HTTPS
 	address                string
+	originProxySocket      string
+	postQuantumTLS         bool
 	tlsCertFile            string
 	tlsKeyFile             string
 	logger                 *log.TaggedLogger
@@ -88,9 +91,10 @@ type Server struct {
 	// internalGRPC hosts MembershipService, RaftTransportService,
 	// StorageProxyService, RelayService, GossipService,
 	// ChatLookupService.
-	teamCAPool   *x509.CertPool
-	teamLeaf     *tls.Certificate
-	internalGRPC *grpc.Server
+	teamCAPool         *x509.CertPool
+	teamLeaf           *tls.Certificate
+	teamPostQuantumTLS bool
+	internalGRPC       *grpc.Server
 }
 
 // SetIncidentRecorder wires a recorder for protocol-peek and TLS
@@ -221,6 +225,12 @@ type Config struct {
 	// Address to bind the server (e.g., "0.0.0.0:8443")
 	Address string
 
+	// OriginProxySocket serves HTTP only on a dedicated Unix socket.
+	OriginProxySocket string
+
+	// PostQuantumTLS requires hybrid key exchange and ML-DSA-87 server identities.
+	PostQuantumTLS bool
+
 	// TLS certificate file path (external/well-known CA)
 	TLSCertFile string
 
@@ -278,11 +288,14 @@ func NewServer(cfg *Config) (*Server, error) {
 	if cfg.Address == "" {
 		cfg.Address = "0.0.0.0:18443"
 	}
+	if cfg.OriginProxySocket != "" {
+		cfg.Address = cfg.OriginProxySocket
+	}
 
 	// Either static cert files OR a GetCertificate callback (or both) must
 	// be supplied. GetCertificate on its own is sufficient for ACME-style
 	// managers that issue certs on demand.
-	if (cfg.TLSCertFile == "" || cfg.TLSKeyFile == "") && cfg.GetCertificate == nil {
+	if cfg.OriginProxySocket == "" && (cfg.TLSCertFile == "" || cfg.TLSKeyFile == "") && cfg.GetCertificate == nil {
 		return nil, fmt.Errorf("TLS certificate and key files are required (or supply GetCertificate)")
 	}
 
@@ -334,6 +347,8 @@ func NewServer(cfg *Config) (*Server, error) {
 		grpcServer:     grpcServer,
 		gatewayMux:     gatewayMux,
 		address:        cfg.Address,
+		originProxySocket: cfg.OriginProxySocket,
+		postQuantumTLS: cfg.PostQuantumTLS,
 		tlsCertFile:    cfg.TLSCertFile,
 		tlsKeyFile:     cfg.TLSKeyFile,
 		logger:         unifiedLogger,
@@ -368,7 +383,20 @@ func NewServer(cfg *Config) (*Server, error) {
 	// AddHostCertificate / AttachStaticHandler without rewriting the
 	// TLS config.
 	tlsConfig.GetCertificate = func(clientHello *tls.ClientHelloInfo) (*tls.Certificate, error) {
-		return server.selectCertificate(clientHello)
+		cert, err := server.selectCertificate(clientHello)
+		if err == nil && server.postQuantumTLS {
+			err = ValidatePostQuantumCertificate(cert)
+		}
+		return cert, err
+	}
+	if cfg.PostQuantumTLS {
+		requirePostQuantumTLS(tlsConfig)
+		tlsConfig.VerifyConnection = func(state tls.ConnectionState) error {
+			if len(state.PeerCertificates) == 0 {
+				return nil
+			}
+			return pki.VerifyPostQuantumPeer(state)
+		}
 	}
 	if cfg.GetCertificate != nil {
 		unifiedLogger.Infof("Dynamic certificate selection enabled (caller-supplied GetCertificate, e.g. ACME)")
@@ -560,14 +588,12 @@ func (s *Server) grpcHandlerOrPassFunc() http.Handler {
 	core := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// 1. HIGHEST PRIORITY: Check if this is a gRPC request
 		if r.ProtoMajor == 2 && strings.Contains(r.Header.Get("Content-Type"), "application/grpc") {
-			// Route internal-only services to the team-channel
-			// gRPC server. The TLS layer has already required a
-			// Team-CA-signed client cert when SNI was internal,
-			// so by the time the request lands here, the peer is
-			// authenticated. For belt-and-suspenders, internal
-			// services additionally check peer cert chain in
-			// their own interceptor (added in 3.4).
+			// The internal TLS configuration authenticates the team peer.
 			if s.dispatchInternalGRPC(r.URL.Path) {
+				if r.TLS == nil || !IsInternalSNI(r.TLS.ServerName) || len(r.TLS.VerifiedChains) == 0 {
+					http.Error(w, "authenticated team TLS required", http.StatusForbidden)
+					return
+				}
 				s.internalGRPC.ServeHTTP(w, r)
 				return
 			}
@@ -645,6 +671,9 @@ func (s *Server) grpcHandlerOrPassFunc() http.Handler {
 // Start begins serving HTTPS requests (both gRPC and REST)
 // Also handles HTTP requests by redirecting them to HTTPS (for Docker compatibility)
 func (s *Server) Start(ctx context.Context) error {
+	if s.originProxySocket != "" {
+		return s.startOriginProxySocket()
+	}
 	s.logger.Infof("Starting unified HTTPS server on %s", s.address)
 
 	// Bind to the port synchronously so we can return an error immediately if it fails
@@ -721,6 +750,9 @@ func (s *Server) GetAddress() string {
 // StartHTTPRedirect starts an HTTP server that redirects all requests to HTTPS
 // This is useful for Docker clients that try HTTP first on non-standard ports
 func (s *Server) StartHTTPRedirect(ctx context.Context, httpAddr string) error {
+	if s.originProxySocket != "" {
+		return fmt.Errorf("the origin proxy socket cannot serve a network redirect listener")
+	}
 	if httpAddr == "" {
 		return nil // No HTTP redirect configured
 	}

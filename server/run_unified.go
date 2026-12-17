@@ -18,6 +18,7 @@ import (
 	"net"
 	"os"
 	"os/signal"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -77,9 +78,11 @@ func RunUnified(parentCtx context.Context, conf *config.Config) (exitcode int) {
 	ctx, cancel := context.WithCancel(parentCtx)
 	defer cancel()
 
-	if err := preloadFastSubsystems(ctx, conf); err != nil {
-		log.Errorf("RunUnified: fast preload failed: %s", err.Error())
-		return 1
+	if !conf.OriginProxyOnly {
+		if err := preloadFastSubsystems(ctx, conf); err != nil {
+			log.Errorf("RunUnified: fast preload failed: %s", err.Error())
+			return 1
+		}
 	}
 
 	srv, err := BootUnifiedServer(ctx, conf)
@@ -96,7 +99,9 @@ func RunUnified(parentCtx context.Context, conf *config.Config) (exitcode int) {
 	// Slow subsystems run in the background so the listener is
 	// already serving by the time they start. The goroutine attaches
 	// the badactor incident recorder once badactor.Init completes.
-	go preloadSlowSubsystems(ctx, conf, srv.SetIncidentRecorder)
+	if !conf.OriginProxyOnly {
+		go preloadSlowSubsystems(ctx, conf, srv.SetIncidentRecorder)
+	}
 
 	// SIGHUP → config reload. Installed unconditionally and BEFORE the wait
 	// below: Go's default disposition for SIGHUP is to terminate, so without a
@@ -128,7 +133,9 @@ func RunUnified(parentCtx context.Context, conf *config.Config) (exitcode int) {
 		// don't return — still attempt backend teardown
 	}
 	log.Infof("Unified server stopped")
-	stopDockerChildren()
+	if !conf.OriginProxyOnly {
+		stopDockerChildren()
+	}
 	return 0
 }
 
@@ -187,11 +194,23 @@ func preloadFastSubsystems(ctx context.Context, conf *config.Config) error {
 		// unified HTTPS listener. Solo deployments leave PKI unset
 		// and keep the loopback TCP transport from Stage 2.
 		if sl, err := buildTeamStreamLayer(conf, rcfg.AdvertiseAddr); err != nil {
+			if conf.PostQuantumTLS {
+				return fmt.Errorf("initialize post-quantum team transport: %w", err)
+			}
 			log.Warnf("storage: team stream layer init failed (%s); falling back to TCP transport", err.Error())
 		} else if sl != nil {
 			rcfg.StreamLayer = sl
 			saveTeamStreamLayer(sl)
 			log.Infof("storage: gRPC StreamLayer mounted (advertise=%s)", rcfg.AdvertiseAddr)
+		} else if conf.PostQuantumTLS {
+			mode := ""
+			if conf.Team != nil {
+				mode = strings.ToLower(strings.TrimSpace(conf.Team.Bootstrap))
+			}
+			host, _, err := net.SplitHostPort(rcfg.BindAddr)
+			if err != nil || !net.ParseIP(host).IsLoopback() || (mode != "" && mode != "solo") {
+				return fmt.Errorf("post_quantum_tls requires an ML-DSA-87 team bundle for networked Raft")
+			}
 		}
 		rs, err := raftbackend.New(rcfg)
 		if err != nil {
@@ -215,7 +234,10 @@ func preloadFastSubsystems(ctx context.Context, conf *config.Config) error {
 			// separate trust root. Bootstrap as soon as we have a
 			// data_dir so /api/agent/create can sign certs without
 			// blocking on a separate ceremony.
-			if err := BootAgentCA(rcfg.DataDir); err != nil {
+			if err := BootClientCA(rcfg.DataDir, conf.PostQuantumTLS); err != nil {
+				if conf.PostQuantumTLS {
+					return fmt.Errorf("initialize post-quantum build client CA: %w", err)
+				}
 				log.Warnf("agent: CA bootstrap failed (%s); /api/agent/create will 503", err.Error())
 			}
 		}
@@ -268,24 +290,7 @@ func preloadFastSubsystems(ctx context.Context, conf *config.Config) error {
 	}
 	notifier.SetGlobal(composite)
 
-	// OPAQUE PAKE — replaces plaintext password exchange for admin
-	// + internal-provider logins.
-	{
-		var opaqueSeedCfg, opaqueAKECfg string
-		if conf.OPAQUE != nil {
-			opaqueSeedCfg = conf.OPAQUE.OPRFSeed
-			opaqueAKECfg = conf.OPAQUE.AKESecret
-		}
-		seed, akePriv, akePub, err := opaque.LoadOrGenerate(opaqueSeedCfg, opaqueAKECfg)
-		if err != nil {
-			log.Warnf("OPAQUE: key material init failed: %s — OPAQUE login + register will be unavailable", err.Error())
-		} else if osrv, err := opaque.New(seed, akePriv, akePub); err != nil {
-			log.Warnf("OPAQUE: server init failed: %s", err.Error())
-		} else {
-			opaque.SetGlobal(osrv)
-			log.Infof("OPAQUE: %s", osrv.Suite())
-		}
-	}
+	configureOpaque(conf)
 
 	// Realtime pub/sub hub.
 	realtime.SetGlobal(realtime.New())
@@ -335,6 +340,35 @@ func preloadFastSubsystems(ctx context.Context, conf *config.Config) error {
 	}
 
 	return nil
+}
+
+func configureOpaque(conf *config.Config) {
+	opaque.SetGlobal(nil)
+	if conf.DBDisabled() {
+		return
+	}
+
+	settings := conf.OPAQUE
+	if settings == nil {
+		settings = &config.OPAQUEConfig{}
+	}
+	if settings.Disabled {
+		log.Infof("OPAQUE: local password authentication disabled")
+		return
+	}
+
+	seed, akePriv, akePub, err := opaque.LoadOrGenerate(settings.OPRFSeed, settings.AKESecret)
+	if err != nil {
+		log.Warnf("OPAQUE: key material init failed: %s", err.Error())
+		return
+	}
+	osrv, err := opaque.New(seed, akePriv, akePub)
+	if err != nil {
+		log.Warnf("OPAQUE: server init failed: %s", err.Error())
+		return
+	}
+	opaque.SetGlobal(osrv)
+	log.Infof("OPAQUE: %s", osrv.Suite())
 }
 
 // preloadSlowSubsystems runs in a goroutine AFTER the listener opens.

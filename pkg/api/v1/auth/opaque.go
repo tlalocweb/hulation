@@ -126,12 +126,12 @@ func (s *Server) OpaqueRegisterInit(ctx context.Context, req *authspec.OpaqueReg
 	if err := validProvider(req.GetProvider()); err != nil {
 		return nil, err
 	}
-	if err := canRegister(ctx, req.GetProvider(), req.GetUsername()); err != nil {
-		return nil, err
-	}
 	srv := opaque.Global()
 	if srv == nil {
 		return nil, status.Error(codes.FailedPrecondition, "OPAQUE server not initialized")
+	}
+	if err := canRegister(ctx, req.GetProvider(), req.GetUsername()); err != nil {
+		return nil, err
 	}
 	m1, err := b64dec(req.GetM1B64())
 	if err != nil {
@@ -156,12 +156,12 @@ func (s *Server) OpaqueRegisterFinish(ctx context.Context, req *authspec.OpaqueR
 	if err := validProvider(req.GetProvider()); err != nil {
 		return nil, err
 	}
-	if err := canRegister(ctx, req.GetProvider(), req.GetUsername()); err != nil {
-		return nil, err
-	}
 	srv := opaque.Global()
 	if srv == nil {
 		return nil, status.Error(codes.FailedPrecondition, "OPAQUE server not initialized")
+	}
+	if err := canRegister(ctx, req.GetProvider(), req.GetUsername()); err != nil {
+		return nil, err
 	}
 	m3, err := b64dec(req.GetM3B64())
 	if err != nil {
