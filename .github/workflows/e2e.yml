@@ -1,20 +1,6 @@
 name: E2E Tests
 
-# Runs the full ./test/e2e/run.sh suite against a freshly-built
-# hula:local stack on a GitHub-hosted Ubuntu runner. Triggered on
-# every push and every pull request — same gate go.yml uses, but
-# end-to-end (compose-up + 30+ suites) instead of `go build`.
-#
-# Why GitHub-hosted (vs self-hosted): we already use self-hosted
-# runners for go.yml / release.yml / docker-publish.yml builds.
-# The e2e suite is more isolated — it brings up its own Docker
-# Compose stack — and we'd rather catch packaging-environment
-# regressions on a clean stock-Ubuntu image than only on the
-# self-hosted runners.
-#
-# Concurrency: rapid pushes to the same ref cancel the in-flight
-# run so a long-running e2e doesn't queue up multiple superseded
-# runs and chew through runner minutes.
+# Use a disposable Linux worker with a private Docker daemon for each run.
 
 on:
   push:
@@ -35,8 +21,8 @@ concurrency:
 
 jobs:
   e2e:
-    name: e2e on ubuntu-latest
-    runs-on: ubuntu-latest
+    name: e2e on Linux
+    runs-on: [self-hosted, Linux, X64, isolated-public-ci]
     timeout-minutes: 75
     env:
       # The harness reads TEST_SITE_SRC at setup time. We check

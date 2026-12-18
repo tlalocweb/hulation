@@ -16,7 +16,7 @@ permissions:
 
 jobs:
   build:
-    runs-on: self-hosted
+    runs-on: [self-hosted, Linux, X64, isolated-public-ci]
     steps:
     - uses: actions/checkout@v4
       with:
@@ -49,7 +49,7 @@ jobs:
   # fork are checked out as siblings so the `replace gorm.io/driver/clickhouse
   # => ../clickhouse` directive in go.mod resolves.
   unit-tests:
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64, isolated-public-ci]
     steps:
     - uses: actions/checkout@v4
       with:
