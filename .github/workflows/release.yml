@@ -35,39 +35,41 @@ jobs:
 
     steps:
       - name: Checkout hulation
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          persist-credentials: false
           path: hulation
 
       - name: Checkout clickhouse driver
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          persist-credentials: false
           repository: tlalocweb/clickhouse
+          ref: 51035495ccac1773314fbc2f702114c467171b4f
           path: clickhouse
 
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: hulation/go.mod
           cache-dependency-path: hulation/go.sum
 
       - name: Extract version
         id: version
-        run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            echo "tag=${{ github.event.inputs.version }}" >> "$GITHUB_OUTPUT"
-          else
-            echo "tag=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
-          fi
-          echo "date=$(date -u +'%Y-%m-%dT%H:%M:%SZ')" >> "$GITHUB_OUTPUT"
+        working-directory: hulation
+        env:
+          REQUESTED_VERSION: ${{ inputs.version }}
+        run: bash .github/scripts/release-build-metadata.sh
 
       - name: Build hulactl
         env:
           CGO_ENABLED: 1
+          HULA_VERSION: ${{ steps.version.outputs.tag }}
+          HULA_BUILD_DATE: ${{ steps.version.outputs.date }}
         run: |
           cd hulation
           go build \
-            -ldflags "-X github.com/tlalocweb/hulation/config.Version=${{ steps.version.outputs.tag }} -X github.com/tlalocweb/hulation/config.BuildDate=${{ steps.version.outputs.date }}" \
+            -ldflags "-X github.com/tlalocweb/hulation/config.Version=$HULA_VERSION -X github.com/tlalocweb/hulation/config.BuildDate=$HULA_BUILD_DATE" \
             -o hulactl \
             ./model/tools/hulactl
 
@@ -82,7 +84,7 @@ jobs:
           fi
 
       - name: Upload artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: hulactl-${{ matrix.goos }}-${{ matrix.goarch }}
           path: |
@@ -98,13 +100,13 @@ jobs:
 
     steps:
       - name: Download all artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           path: artifacts
           merge-multiple: true
 
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           generate_release_notes: true
           files: |

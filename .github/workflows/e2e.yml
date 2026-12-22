@@ -38,8 +38,9 @@ jobs:
       # --- Checkouts ---------------------------------------------------
 
       - name: Checkout hulation
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          persist-credentials: false
           path: hulation
           ref: ${{ github.event.inputs.ref || github.ref }}
 
@@ -48,9 +49,11 @@ jobs:
       # directive in hulation/go.mod. Same convention go.yml +
       # release.yml use.
       - name: Checkout clickhouse driver fork
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          persist-credentials: false
           repository: tlalocweb/clickhouse
+          ref: 51035495ccac1773314fbc2f702114c467171b4f
           path: clickhouse
 
       # The test site is needed by suites 07/08/09/10/11 (build +
@@ -63,16 +66,18 @@ jobs:
       # same org and is public, the default GITHUB_TOKEN is enough
       # — drop the `token:` line then.
       - name: Checkout test site
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          persist-credentials: false
           repository: tlalocweb/tlaloc-hula-test-site
+          ref: e39698a880e33d500ac87c0ad3a8cc9d049ce893
           path: test-site
           token: ${{ secrets.E2E_GITHUB_AUTH_TOKEN || github.token }}
 
       # --- Toolchain ---------------------------------------------------
 
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: hulation/go.mod
           cache-dependency-path: hulation/go.sum
@@ -145,7 +150,7 @@ jobs:
 
       - name: Upload e2e workdir on failure
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: e2e-workdir-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
