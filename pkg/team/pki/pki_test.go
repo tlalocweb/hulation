@@ -10,6 +10,7 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -68,6 +69,67 @@ func TestPostQuantumBundleRequiresPostQuantumRoots(t *testing.T) {
 	}
 	if _, err := LoadBundle(root, filepath.Join(identity, "cert.pem"), filepath.Join(identity, "key.pem")); err == nil {
 		t.Fatal("post-quantum team bundle accepted classical trust material")
+	}
+}
+
+func TestPostQuantumTeamIdentityRequiresBothTLSPurposes(t *testing.T) {
+	ca, err := GeneratePostQuantumCA("team-pq", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := mldsa.GenerateKey(mldsa.MLDSA87())
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyPEM, err := encodeSigningKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	both := []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth, x509.ExtKeyUsageServerAuth}
+	for _, test := range []struct {
+		name      string
+		purposes  []x509.ExtKeyUsage
+		keyUsage  x509.KeyUsage
+		wantError string
+	}{
+		{"both purposes", both, x509.KeyUsageDigitalSignature, ""},
+		{"client only", both[:1], x509.KeyUsageDigitalSignature, "server authentication"},
+		{"server only", both[1:], x509.KeyUsageDigitalSignature, "client authentication"},
+		{"cannot sign", both, x509.KeyUsageKeyEncipherment, "allow digital signatures"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			now := time.Now()
+			template := &x509.Certificate{
+				SerialNumber: big.NewInt(1),
+				NotBefore:    now.Add(-time.Minute),
+				NotAfter:     now.Add(time.Hour),
+				KeyUsage:     test.keyUsage,
+				ExtKeyUsage:  test.purposes,
+			}
+			der, err := x509.CreateCertificate(rand.Reader, template, ca.Cert, key.Public(), ca.Key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			node := &NodeCert{
+				NodeID:  "east",
+				CertPEM: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}),
+				KeyPEM:  keyPEM,
+			}
+			dir := t.TempDir()
+			if err := WriteBundle(dir, "team-pq", ca, []*NodeCert{node}, nil); err != nil {
+				t.Fatal(err)
+			}
+			identity := filepath.Join(dir, "east")
+			bundle, err := LoadBundle(filepath.Join(identity, "ca.pem"),
+				filepath.Join(identity, "cert.pem"), filepath.Join(identity, "key.pem"))
+			if test.wantError != "" {
+				if err == nil || !strings.Contains(err.Error(), test.wantError) {
+					t.Fatalf("LoadBundle error = %v, want %q", err, test.wantError)
+				}
+			} else if err != nil || !bundle.PostQuantum() {
+				t.Fatalf("LoadBundle did not accept the post-quantum identity: %v", err)
+			}
+		})
 	}
 }
 
