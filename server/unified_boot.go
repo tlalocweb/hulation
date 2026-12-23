@@ -558,23 +558,30 @@ func BootUnifiedServer(ctx context.Context, cfg *config.Config) (srv *unified.Se
 
 	// Register each configured host's certificate ahead of the listener fallback.
 	for _, s := range cfg.Servers {
-		if s == nil || s.SSL == nil || s.Host == "" {
+		if s == nil || s.Host == "" {
 			continue
 		}
-		cert := s.SSL.GetTLSCert()
-		if cert == nil && (s.SSL.Cert != "" || s.SSL.Key != "") {
-			if err := s.SSL.LoadSSLConfig(); err != nil {
-				return nil, fmt.Errorf("load TLS identity for %s: %w", s.Host, err)
+		var cert *tls.Certificate
+		if s.SSL != nil {
+			if s.SSL.GetTLSCert() == nil && (s.SSL.Cert != "" || s.SSL.Key != "") {
+				if err := s.SSL.LoadSSLConfig(); err != nil {
+					return nil, fmt.Errorf("load TLS identity for %s: %w", s.Host, err)
+				}
 			}
 			cert = s.SSL.GetTLSCert()
 		}
-		if cert == nil {
-			continue
-		}
 		if cfg.PostQuantumTLS {
-			if err := unified.ValidatePostQuantumCertificate(cert); err != nil {
+			servingCert := cert
+			if servingCert == nil {
+				servingCert = staticCert
+			}
+			names := append([]string{s.Host}, s.Aliases...)
+			if err := unified.ValidatePostQuantumCertificate(servingCert, names...); err != nil {
 				return nil, fmt.Errorf("post_quantum_tls for %s: %w", s.Host, err)
 			}
+		}
+		if cert == nil {
+			continue
 		}
 		srv.AddHostCertificate(s.Host, cert)
 		for _, alias := range s.Aliases {

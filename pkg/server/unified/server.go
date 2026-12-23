@@ -577,7 +577,7 @@ func (s *Server) LoadHostCertificate(hostname, certFile, keyFile string) error {
 		return fmt.Errorf("load cert for %s: %w", hostname, err)
 	}
 	if s.postQuantumTLS {
-		if err := ValidatePostQuantumCertificate(&cert); err != nil {
+		if err := ValidatePostQuantumCertificate(&cert, hostname); err != nil {
 			return fmt.Errorf("post_quantum_tls for %s: %w", hostname, err)
 		}
 	}

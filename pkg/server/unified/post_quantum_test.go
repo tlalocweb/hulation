@@ -89,6 +89,75 @@ func TestPostQuantumStaticCertificateStartup(t *testing.T) {
 	}
 }
 
+func TestPostQuantumConfiguredServingIdentity(t *testing.T) {
+	issuer, err := pki.GeneratePostQuantumCA("origin", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := mldsa.GenerateKey(mldsa.MLDSA87())
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyDER, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	certFile, keyFile := filepath.Join(dir, "cert.pem"), filepath.Join(dir, "key.pem")
+	if err := os.WriteFile(keyFile, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER}), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, host, wantError string
+		keyUsage              x509.KeyUsage
+		usage                 []x509.ExtKeyUsage
+		omitIssuer            bool
+	}{
+		{name: "server identity", keyUsage: x509.KeyUsageDigitalSignature, usage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}},
+		{name: "unrestricted purpose", keyUsage: x509.KeyUsageDigitalSignature},
+		{name: "valid wildcard", host: "edge.service.test", keyUsage: x509.KeyUsageDigitalSignature},
+		{name: "wrong host", host: "other.test", wantError: "other.test", keyUsage: x509.KeyUsageDigitalSignature},
+		{name: "wrong wildcard depth", host: "one.two.service.test", wantError: "one.two.service.test", keyUsage: x509.KeyUsageDigitalSignature},
+		{name: "client certificate", wantError: "TLS server authentication", keyUsage: x509.KeyUsageDigitalSignature, usage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}},
+		{name: "client certificate with omitted issuer", wantError: "TLS server authentication", keyUsage: x509.KeyUsageDigitalSignature, usage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}, omitIssuer: true},
+		{name: "missing signature usage", wantError: "digital signatures", keyUsage: x509.KeyUsageKeyEncipherment},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			now := time.Now()
+			leaf := &x509.Certificate{
+				SerialNumber: big.NewInt(1),
+				DNSNames:     []string{"origin.test", "*.service.test"},
+				NotBefore:    now.Add(-time.Minute),
+				NotAfter:     now.Add(time.Minute),
+				KeyUsage:     tc.keyUsage,
+				ExtKeyUsage:  tc.usage,
+			}
+			der, err := x509.CreateCertificate(rand.Reader, leaf, issuer.Cert, key.Public(), issuer.Key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			chain := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+			if !tc.omitIssuer {
+				chain = append(chain, issuer.CertPEM...)
+			}
+			if err := os.WriteFile(certFile, chain, 0600); err != nil {
+				t.Fatal(err)
+			}
+			srv, err := NewServer(&Config{PostQuantumTLS: true, TLSCertFile: certFile, TLSKeyFile: keyFile})
+			if tc.host != "" && err == nil {
+				err = srv.LoadHostCertificate(tc.host, certFile, keyFile)
+			}
+			if tc.wantError == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), tc.wantError) {
+				t.Fatalf("wanted %q, got %v", tc.wantError, err)
+			}
+		})
+	}
+}
+
 func TestPostQuantumTLSHandshakes(t *testing.T) {
 	identity := &x509.Certificate{
 		SerialNumber: big.NewInt(1),

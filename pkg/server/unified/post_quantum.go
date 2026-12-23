@@ -11,12 +11,13 @@ import (
 )
 
 // ValidatePostQuantumCertificate checks a configured server identity before serving.
-func ValidatePostQuantumCertificate(cert *tls.Certificate) error {
+func ValidatePostQuantumCertificate(cert *tls.Certificate, hostnames ...string) error {
 	if err := pki.ValidatePostQuantumCertificate(cert); err != nil {
 		return err
 	}
 	now := time.Now()
-	var previous *x509.Certificate
+	var leaf, previous *x509.Certificate
+	intermediates := x509.NewCertPool()
 	for index, der := range cert.Certificate {
 		current, err := x509.ParseCertificate(der)
 		if err != nil {
@@ -33,7 +34,35 @@ func ValidatePostQuantumCertificate(cert *tls.Certificate) error {
 				return fmt.Errorf("TLS certificate %d cannot be verified by certificate %d: %w", index, index+1, err)
 			}
 		}
+		if index == 0 {
+			leaf = current
+		} else if index < len(cert.Certificate)-1 {
+			intermediates.AddCert(current)
+		}
 		previous = current
+	}
+	if leaf.KeyUsage != 0 && leaf.KeyUsage&x509.KeyUsageDigitalSignature == 0 {
+		return fmt.Errorf("TLS server certificate must allow digital signatures")
+	}
+	// Check the supplied path and its server purpose. Clients still verify the
+	// certificate against their own trust roots.
+	roots := x509.NewCertPool()
+	roots.AddCert(previous)
+	if _, err := leaf.Verify(x509.VerifyOptions{
+		Roots:         roots,
+		Intermediates: intermediates,
+		CurrentTime:   now,
+		KeyUsages:     []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}); err != nil {
+		return fmt.Errorf("certificate cannot be used for TLS server authentication: %w", err)
+	}
+	for _, hostname := range hostnames {
+		if hostname == "" {
+			continue
+		}
+		if err := leaf.VerifyHostname(hostname); err != nil {
+			return fmt.Errorf("TLS server certificate for %s: %w", hostname, err)
+		}
 	}
 	return nil
 }
