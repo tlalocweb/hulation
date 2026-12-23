@@ -12,11 +12,82 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/tlalocweb/hulation/pkg/team/pki"
 )
+
+func TestPostQuantumStaticCertificateStartup(t *testing.T) {
+	issuer, err := pki.GeneratePostQuantumCA("origin", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrongKey, err := pki.GeneratePostQuantumCA("origin", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrongName, err := pki.GeneratePostQuantumCA("other", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := mldsa.GenerateKey(mldsa.MLDSA87())
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyDER, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	certFile, keyFile := filepath.Join(dir, "cert.pem"), filepath.Join(dir, "key.pem")
+	if err := os.WriteFile(keyFile, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER}), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Now()
+	for _, tc := range []struct {
+		name      string
+		from, to  time.Duration
+		chain     []byte
+		wantError string
+	}{
+		{"complete chain", -time.Minute, time.Minute, issuer.CertPEM, ""},
+		{"issuer omitted", -time.Minute, time.Minute, nil, ""},
+		{"expired leaf", -time.Hour, -time.Minute, issuer.CertPEM, "validity period"},
+		{"future leaf", time.Minute, time.Hour, issuer.CertPEM, "validity period"},
+		{"different issuer name", -time.Minute, time.Minute, wrongName.CertPEM, "does not name"},
+		{"different issuer key", -time.Minute, time.Minute, wrongKey.CertPEM, "cannot be verified"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			leaf := &x509.Certificate{
+				SerialNumber: big.NewInt(1),
+				DNSNames:     []string{"origin.test"},
+				NotBefore:    now.Add(tc.from),
+				NotAfter:     now.Add(tc.to),
+				KeyUsage:     x509.KeyUsageDigitalSignature,
+				ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+			}
+			der, err := x509.CreateCertificate(rand.Reader, leaf, issuer.Cert, key.Public(), issuer.Key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			chain := append(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), tc.chain...)
+			if err := os.WriteFile(certFile, chain, 0600); err != nil {
+				t.Fatal(err)
+			}
+			_, err = NewServer(&Config{PostQuantumTLS: true, TLSCertFile: certFile, TLSKeyFile: keyFile})
+			if tc.wantError == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), tc.wantError) {
+				t.Fatalf("wanted %q, got %v", tc.wantError, err)
+			}
+		})
+	}
+}
 
 func TestPostQuantumTLSHandshakes(t *testing.T) {
 	identity := &x509.Certificate{
