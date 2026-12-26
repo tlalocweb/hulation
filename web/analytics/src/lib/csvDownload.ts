@@ -1,7 +1,7 @@
 // Trigger a browser-side download from a Blob + filename. Used by the
 // ReportTable CSV button and anything else wanting a "save as" flow.
 
-import { browser } from '$app/environment';
+import { browser } from '$app/env';
 
 export function downloadBlob(blob: Blob, filename: string): void {
   if (!browser) return;

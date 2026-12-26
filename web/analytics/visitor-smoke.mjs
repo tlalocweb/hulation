@@ -1,10 +1,11 @@
 import { chromium } from 'playwright';
 
 const URL = 'https://www.tlaloc.us/';
-const browser = await chromium.launch({ args: ['--ignore-certificate-errors'] });
-const ctx = await browser.newContext({ ignoreHTTPSErrors: true });
+const browser = await chromium.launch();
+const ctx = await browser.newContext();
 const page = await ctx.newPage();
 
+/** @type {string[]} */
 const hits = [];
 page.on('request', (req) => {
   const u = req.url();

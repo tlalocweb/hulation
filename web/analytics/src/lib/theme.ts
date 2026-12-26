@@ -3,7 +3,7 @@
 // first-paint decision; this module owns runtime toggling.
 
 import { writable, type Readable } from 'svelte/store';
-import { browser } from '$app/environment';
+import { browser } from '$app/env';
 
 export type Theme = 'light' | 'dark' | 'system';
 

@@ -24,9 +24,10 @@ pnpm test              # vitest one-shot
 pnpm test:watch        # vitest watch
 ```
 
-During `pnpm dev`, `/api/*` is proxied to
-`HULA_API_URL` (default `https://localhost:8443`). Run hula locally
-first, set `HULA_API_URL` if it listens elsewhere.
+Use Node.js 22.17 or newer for the analytics build. During `pnpm dev`,
+`/api/*` is proxied to `HULA_API_URL` (default `https://localhost:8443`).
+For a backend with a private TLS issuer, start the development server
+with `NODE_EXTRA_CA_CERTS` pointing to that issuer's PEM certificate.
 
 ## Auth (dev)
 

@@ -1,11 +1,13 @@
 <script lang="ts">
   import { onDestroy, onMount, tick } from 'svelte';
-  import { base } from '$app/paths';
-  import { page } from '$app/stores';
-  import { browser } from '$app/environment';
+  import { browser } from '$app/env';
   import { filters } from '$lib/filters';
   import { chat, type ChatMessage, type ChatSession } from '$lib/api/chat';
   import { openAgentSocket, type AgentSocket, type AgentSocketState } from '$lib/api/agentSocket';
+  import { analyticsBasePath, currentPage } from '$lib/navigation';
+
+  const base = analyticsBasePath();
+  const page = currentPage();
 
   // Live thread view + admin compose. Opens the per-session
   // agent-WS on mount; persists history is fetched once via

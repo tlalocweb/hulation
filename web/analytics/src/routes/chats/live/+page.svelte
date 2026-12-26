@@ -1,12 +1,14 @@
 <script lang="ts">
   import { onDestroy, onMount } from 'svelte';
-  import { base } from '$app/paths';
   import { goto } from '$app/navigation';
-  import { page } from '$app/stores';
-  import { browser } from '$app/environment';
+  import { browser } from '$app/env';
   import { filters } from '$lib/filters';
   import { chat, type LiveSessionRow } from '$lib/api/chat';
   import { openControlSocket, type ControlSocket } from '$lib/api/agentControlSocket';
+  import { analyticsBasePath, currentPage } from '$lib/navigation';
+
+  const base = analyticsBasePath();
+  const page = currentPage();
 
   // Live chats — sessions with at least one open WS. The agent
   // control-WS holds presence in the per-server "ready" pool;

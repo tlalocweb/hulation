@@ -1,11 +1,13 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { page } from '$app/stores';
-  import { base } from '$app/paths';
   import { analytics, ApiError } from '$lib/api/analytics';
   import { filters, setFilter } from '$lib/filters';
   import ErrorCard from '$lib/components/ErrorCard.svelte';
   import type { VisitorResponse, VisitorEvent, VisitorIP } from '$lib/api/types';
+  import { analyticsBasePath, currentPage } from '$lib/navigation';
+
+  const base = analyticsBasePath();
+  const page = currentPage();
 
   // Visitor detail drill-down. Fetches /visitor/{id} on mount. The
   // "Forget visitor (GDPR)" button is admin-gated (hidden for

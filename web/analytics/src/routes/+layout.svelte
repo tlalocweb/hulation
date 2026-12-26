@@ -3,8 +3,6 @@
   import Sidebar from '$lib/components/Sidebar.svelte';
   import FilterBar from '$lib/components/FilterBar.svelte';
   import { onMount } from 'svelte';
-  import { page } from '$app/stores';
-  import { base } from '$app/paths';
   import {
     hydrateFromURL,
     presetToRange,
@@ -12,8 +10,12 @@
     setServer,
     filters,
   } from '$lib/filters';
-  import { browser } from '$app/environment';
+  import { browser } from '$app/env';
   import { getToken } from '$lib/api/auth';
+  import { analyticsBasePath, currentPage } from '$lib/navigation';
+
+  const base = analyticsBasePath();
+  const page = currentPage();
 
   // Public routes — no chrome (no sidebar, no filter bar) and no
   // auth gate. Login + callback land here; everything else is

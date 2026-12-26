@@ -1,8 +1,10 @@
 <script lang="ts">
-  import { page } from '$app/stores';
-  import { base } from '$app/paths';
   import { onMount } from 'svelte';
   import { clearToken } from '$lib/api/auth';
+  import { analyticsBasePath, currentPage } from '$lib/navigation';
+
+  const base = analyticsBasePath();
+  const page = currentPage();
 
   function signOut() {
     clearToken();

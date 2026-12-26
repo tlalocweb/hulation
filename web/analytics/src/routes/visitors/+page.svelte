@@ -1,7 +1,6 @@
 <script lang="ts">
   import { onDestroy } from 'svelte';
   import { goto } from '$app/navigation';
-  import { base } from '$app/paths';
   import { analytics } from '$lib/api/analytics';
   import { createQuery } from '$lib/useQuery';
   import { downloadBlob, csvFilename } from '$lib/csvDownload';
@@ -10,6 +9,9 @@
   import type { VisitorSummary } from '$lib/api/types';
   import { formatShort } from '$lib/charts/utils';
   import { getSnapshot } from '$lib/filters';
+  import { analyticsBasePath } from '$lib/navigation';
+
+  const base = analyticsBasePath();
 
   // Visitors table. Paginated server-side at 100/page; row click →
   // /analytics/visitors/[visitor_id] drill-down.
