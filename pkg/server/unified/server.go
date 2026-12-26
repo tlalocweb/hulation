@@ -316,6 +316,11 @@ func NewServer(cfg *Config) (*Server, error) {
 		if err != nil {
 			return nil, fmt.Errorf("failed to load TLS certificate: %w", err)
 		}
+		if cfg.PostQuantumTLS {
+			if err := ValidatePostQuantumCertificate(&externalCert); err != nil {
+				return nil, fmt.Errorf("post_quantum_tls: %w", err)
+			}
+		}
 	}
 
 	// Load internal certificate if provided (for izcragent mTLS)
@@ -385,7 +390,7 @@ func NewServer(cfg *Config) (*Server, error) {
 	tlsConfig.GetCertificate = func(clientHello *tls.ClientHelloInfo) (*tls.Certificate, error) {
 		cert, err := server.selectCertificate(clientHello)
 		if err == nil && server.postQuantumTLS {
-			err = ValidatePostQuantumCertificate(cert)
+			err = pki.ValidatePostQuantumCertificate(cert)
 		}
 		return cert, err
 	}
@@ -570,6 +575,11 @@ func (s *Server) LoadHostCertificate(hostname, certFile, keyFile string) error {
 	cert, err := tls.LoadX509KeyPair(certFile, keyFile)
 	if err != nil {
 		return fmt.Errorf("load cert for %s: %w", hostname, err)
+	}
+	if s.postQuantumTLS {
+		if err := ValidatePostQuantumCertificate(&cert, hostname); err != nil {
+			return fmt.Errorf("post_quantum_tls for %s: %w", hostname, err)
+		}
 	}
 	s.AddHostCertificate(hostname, &cert)
 	return nil

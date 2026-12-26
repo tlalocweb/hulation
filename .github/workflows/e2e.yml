@@ -1,20 +1,6 @@
 name: E2E Tests
 
-# Runs the full ./test/e2e/run.sh suite against a freshly-built
-# hula:local stack on a GitHub-hosted Ubuntu runner. Triggered on
-# every push and every pull request — same gate go.yml uses, but
-# end-to-end (compose-up + 30+ suites) instead of `go build`.
-#
-# Why GitHub-hosted (vs self-hosted): we already use self-hosted
-# runners for go.yml / release.yml / docker-publish.yml builds.
-# The e2e suite is more isolated — it brings up its own Docker
-# Compose stack — and we'd rather catch packaging-environment
-# regressions on a clean stock-Ubuntu image than only on the
-# self-hosted runners.
-#
-# Concurrency: rapid pushes to the same ref cancel the in-flight
-# run so a long-running e2e doesn't queue up multiple superseded
-# runs and chew through runner minutes.
+# Use a disposable Linux worker with a private Docker daemon for each run.
 
 on:
   push:
@@ -35,8 +21,8 @@ concurrency:
 
 jobs:
   e2e:
-    name: e2e on ubuntu-latest
-    runs-on: ubuntu-latest
+    name: e2e on Linux
+    runs-on: [self-hosted, Linux, X64, isolated-public-ci]
     timeout-minutes: 75
     env:
       # The harness reads TEST_SITE_SRC at setup time. We check
@@ -52,8 +38,9 @@ jobs:
       # --- Checkouts ---------------------------------------------------
 
       - name: Checkout hulation
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          persist-credentials: false
           path: hulation
           ref: ${{ github.event.inputs.ref || github.ref }}
 
@@ -62,9 +49,11 @@ jobs:
       # directive in hulation/go.mod. Same convention go.yml +
       # release.yml use.
       - name: Checkout clickhouse driver fork
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          persist-credentials: false
           repository: tlalocweb/clickhouse
+          ref: 51035495ccac1773314fbc2f702114c467171b4f
           path: clickhouse
 
       # The test site is needed by suites 07/08/09/10/11 (build +
@@ -77,16 +66,18 @@ jobs:
       # same org and is public, the default GITHUB_TOKEN is enough
       # — drop the `token:` line then.
       - name: Checkout test site
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          persist-credentials: false
           repository: tlalocweb/tlaloc-hula-test-site
+          ref: e39698a880e33d500ac87c0ad3a8cc9d049ce893
           path: test-site
           token: ${{ secrets.E2E_GITHUB_AUTH_TOKEN || github.token }}
 
       # --- Toolchain ---------------------------------------------------
 
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: hulation/go.mod
           cache-dependency-path: hulation/go.sum
@@ -101,10 +92,14 @@ jobs:
           # (falls back to openssl-self-signed), but installing it
           # gives more realistic curl trust behaviour for the
           # in-network test-runner container.
-          MKCERT_VERSION="${MKCERT_VERSION:-v1.4.4}"
-          curl -fsSL -o /tmp/mkcert \
-            "https://github.com/FiloSottile/mkcert/releases/download/${MKCERT_VERSION}/mkcert-${MKCERT_VERSION}-linux-amd64"
-          sudo install -m 0755 /tmp/mkcert /usr/local/bin/mkcert
+          mkcert_bin=$(mktemp "$RUNNER_TEMP/hula-mkcert.XXXXXXXX")
+          trap 'rm -f -- "$mkcert_bin"' EXIT
+          curl --disable --fail --silent --show-error --location --max-redirs 3 \
+            --proto '=https' --proto-redir '=https' --output "$mkcert_bin" \
+            https://github.com/FiloSottile/mkcert/releases/download/v1.4.4/mkcert-v1.4.4-linux-amd64
+          printf '%s  %s\n' 6d31c65b03972c6dc4a14ab429f2928300518b26503f58723e532d1b0a3bbb52 "$mkcert_bin" \
+            | sha256sum --check --strict
+          sudo install -m 0755 "$mkcert_bin" /usr/local/bin/mkcert
           mkcert -version
           mkcert -install
 
@@ -159,7 +154,7 @@ jobs:
 
       - name: Upload e2e workdir on failure
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: e2e-workdir-${{ github.run_id }}-${{ github.run_attempt }}
           path: |

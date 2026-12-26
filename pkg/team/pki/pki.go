@@ -250,7 +250,8 @@ func GenerateBootstrapToken() ([]byte, error) {
 
 // LoadBundle reads a node's mTLS material from disk paths configured
 // under team.pki. Validates that node_cert is actually signed by
-// ca_cert; returns a Bundle whose CAPool is ready for use as both
+// ca_cert and that a post-quantum identity can authenticate as both a
+// client and a server. It returns a Bundle whose CAPool is ready for use as both
 // RootCAs (verifying peers) and ClientCAs (the listener side).
 func LoadBundle(caCertPath, nodeCertPath, nodeKeyPath string) (*Bundle, error) {
 	caPEM, err := os.ReadFile(caCertPath)
@@ -288,11 +289,10 @@ func LoadBundle(caCertPath, nodeCertPath, nodeKeyPath string) (*Bundle, error) {
 		Roots:     pool,
 		KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth, x509.ExtKeyUsageServerAuth},
 	}
-	chains, err := leaf.Verify(opts)
-	if err != nil {
-		return nil, fmt.Errorf("node cert is not signed by ca cert: %w", err)
-	}
 	if postQuantum {
+		if leaf.KeyUsage != 0 && leaf.KeyUsage&x509.KeyUsageDigitalSignature == 0 {
+			return nil, fmt.Errorf("post-quantum node certificate must allow digital signatures")
+		}
 		pair, err := tls.X509KeyPair(certPEM, keyPEM)
 		if err != nil {
 			return nil, fmt.Errorf("parse post-quantum node identity: %w", err)
@@ -300,12 +300,29 @@ func LoadBundle(caCertPath, nodeCertPath, nodeKeyPath string) (*Bundle, error) {
 		if err := ValidatePostQuantumCertificate(&pair); err != nil {
 			return nil, err
 		}
-		if err := VerifyPostQuantumPeer(tls.ConnectionState{
-			PeerCertificates: []*x509.Certificate{leaf},
-			VerifiedChains:   chains,
-		}); err != nil {
-			return nil, err
+		// Verify each purpose on its own authenticated trust path. Verify
+		// accepts any requested purpose when several are given together.
+		for _, purpose := range []struct {
+			usage x509.ExtKeyUsage
+			name  string
+		}{
+			{x509.ExtKeyUsageClientAuth, "client"},
+			{x509.ExtKeyUsageServerAuth, "server"},
+		} {
+			opts.KeyUsages = []x509.ExtKeyUsage{purpose.usage}
+			chains, err := leaf.Verify(opts)
+			if err != nil {
+				return nil, fmt.Errorf("post-quantum node certificate cannot be used for TLS %s authentication: %w", purpose.name, err)
+			}
+			if err := VerifyPostQuantumPeer(tls.ConnectionState{
+				PeerCertificates: []*x509.Certificate{leaf},
+				VerifiedChains:   chains,
+			}); err != nil {
+				return nil, fmt.Errorf("post-quantum node certificate is invalid for TLS %s authentication: %w", purpose.name, err)
+			}
 		}
+	} else if _, err := leaf.Verify(opts); err != nil {
+		return nil, fmt.Errorf("node cert is not signed by ca cert: %w", err)
 	}
 
 	return &Bundle{
@@ -326,11 +343,11 @@ func (b *Bundle) PostQuantum() bool {
 // structure that operators can `tar` and ship through their secrets
 // pipeline. Layout:
 //
-//   <out>/ca.pem
-//   <out>/ca.key                           (operator-secured)
-//   <out>/bootstrap-token                  (32-byte random, no newline)
-//   <out>/team-id                          (echoed for convenience)
-//   <out>/<nodeID>/{cert.pem,key.pem,ca.pem}
+//	<out>/ca.pem
+//	<out>/ca.key                           (operator-secured)
+//	<out>/bootstrap-token                  (32-byte random, no newline)
+//	<out>/team-id                          (echoed for convenience)
+//	<out>/<nodeID>/{cert.pem,key.pem,ca.pem}
 //
 // The function fails closed on any existing destination so an
 // operator running it twice doesn't quietly trample a previous run.
