@@ -74,6 +74,9 @@ jobs:
           path: test-site
           token: ${{ secrets.E2E_GITHUB_AUTH_TOKEN || github.token }}
 
+      - name: Set the test site branch to the pinned commit
+        run: git -C test-site switch -C main HEAD
+
       # --- Toolchain ---------------------------------------------------
 
       - name: Set up Go
@@ -86,7 +89,7 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends \
-            jq openssl libnss3-tools
+            jq openssl libnss3-tools gettext-base python3
           # mkcert isn't in apt; install via the official release
           # binary. The harness pass-skips when mkcert is missing
           # (falls back to openssl-self-signed), but installing it
