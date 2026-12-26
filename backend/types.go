@@ -2,10 +2,12 @@ package backend
 
 import (
 	"fmt"
+	"net/netip"
+	"strconv"
 	"strings"
 
-	"github.com/docker/docker/api/types/container"
-	"github.com/docker/go-connections/nat"
+	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/network"
 )
 
 // RegistryConfig holds credentials for a private Docker registry.
@@ -19,10 +21,10 @@ type RegistryConfig struct {
 // reverse-proxies to. Config fields are compose-compatible where possible.
 type BackendConfig struct {
 	// Hulation-specific fields
-	VirtualPath   string `yaml:"virtual_path"`            // URL path hulation serves, e.g. "/api"
-	ContainerPath string `yaml:"container_path,omitempty"` // Path on the container, e.g. "/api/v2"
-	HealthCheckURL string `yaml:"health_check,omitempty"`  // Optional HTTP health endpoint to poll
-	HealthTimeout int    `yaml:"health_timeout,omitempty"` // Seconds to wait for healthy (default 30)
+	VirtualPath    string `yaml:"virtual_path"`             // URL path hulation serves, e.g. "/api"
+	ContainerPath  string `yaml:"container_path,omitempty"` // Path on the container, e.g. "/api/v2"
+	HealthCheckURL string `yaml:"health_check,omitempty"`   // Optional HTTP health endpoint to poll
+	HealthTimeout  int    `yaml:"health_timeout,omitempty"` // Seconds to wait for healthy (default 30)
 	// Per-backend override of the global backend_logs config. nil =
 	// inherit global. When non-nil, fully replaces the global block.
 	Logs *LogConfig `yaml:"logs,omitempty"`
@@ -79,9 +81,9 @@ func (s *stringOrSlice) UnmarshalYAML(unmarshal func(interface{}) error) error {
 // GetFirstExposedPort returns the first port from the expose list, or "80" as default.
 func (b *BackendConfig) GetFirstExposedPort() string {
 	if len(b.Expose) > 0 {
-		// Strip any protocol suffix (e.g. "8002/tcp" -> "8002")
-		port := strings.Split(b.Expose[0], "/")[0]
-		return port
+		if ports, err := network.ParsePortRange(b.Expose[0]); err == nil {
+			return strconv.FormatUint(uint64(ports.Start()), 10)
+		}
 	}
 	return "80"
 }
@@ -132,10 +134,15 @@ func (b *BackendConfig) SetNetworkName(name string) {
 }
 
 // ToContainerConfig converts the backend config to Docker API container config.
-func (b *BackendConfig) ToContainerConfig() *container.Config {
+func (b *BackendConfig) ToContainerConfig() (*container.Config, error) {
+	ports, err := b.exposedPorts()
+	if err != nil {
+		return nil, err
+	}
 	cfg := &container.Config{
-		Image:  b.Image,
-		Labels: b.Labels,
+		Image:        b.Image,
+		Labels:       b.Labels,
+		ExposedPorts: ports,
 	}
 
 	if len(b.Command) > 0 {
@@ -154,31 +161,54 @@ func (b *BackendConfig) ToContainerConfig() *container.Config {
 	// Environment
 	cfg.Env = b.Environment
 
-	// Exposed ports
-	exposed := nat.PortSet{}
-	for _, p := range b.Expose {
-		port := nat.Port(p)
-		if !strings.Contains(p, "/") {
-			port = nat.Port(p + "/tcp")
-		}
-		exposed[port] = struct{}{}
-	}
-	if len(exposed) > 0 {
-		cfg.ExposedPorts = exposed
-	}
+	return cfg, nil
+}
 
-	return cfg
+func (b *BackendConfig) exposedPorts() (network.PortSet, error) {
+	if len(b.Expose) == 0 {
+		return nil, nil
+	}
+	ports := make(network.PortSet, len(b.Expose))
+	for _, value := range b.Expose {
+		portRange, err := network.ParsePortRange(value)
+		if err != nil {
+			return nil, fmt.Errorf("backend %s has invalid exposed port %q: %w", b.ContainerName, value, err)
+		}
+		for port := range portRange.All() {
+			ports[port] = struct{}{}
+		}
+	}
+	return ports, nil
+}
+
+func (b *BackendConfig) dnsAddresses() ([]netip.Addr, error) {
+	if len(b.DNS) == 0 {
+		return nil, nil
+	}
+	addresses := make([]netip.Addr, 0, len(b.DNS))
+	for _, value := range b.DNS {
+		address, err := netip.ParseAddr(value)
+		if err != nil {
+			return nil, fmt.Errorf("backend %s has invalid DNS address %q: %w", b.ContainerName, value, err)
+		}
+		addresses = append(addresses, address)
+	}
+	return addresses, nil
 }
 
 // ToHostConfig converts the backend config to Docker API host config.
-func (b *BackendConfig) ToHostConfig(publishPorts bool) *container.HostConfig {
+func (b *BackendConfig) ToHostConfig(publishPorts bool) (*container.HostConfig, error) {
+	dns, err := b.dnsAddresses()
+	if err != nil {
+		return nil, err
+	}
 	hc := &container.HostConfig{
-		Privileged: b.Privileged,
+		Privileged:     b.Privileged,
 		ReadonlyRootfs: b.ReadOnly,
-		CapAdd:     b.CapAdd,
-		CapDrop:    b.CapDrop,
-		DNS:        b.DNS,
-		ExtraHosts: b.ExtraHosts,
+		CapAdd:         b.CapAdd,
+		CapDrop:        b.CapDrop,
+		DNS:            dns,
+		ExtraHosts:     b.ExtraHosts,
 	}
 
 	// Restart policy
@@ -213,17 +243,15 @@ func (b *BackendConfig) ToHostConfig(publishPorts bool) *container.HostConfig {
 
 	// Port bindings (only when publishing ports, i.e. outside Docker)
 	if publishPorts && len(b.Expose) > 0 {
-		portBindings := nat.PortMap{}
-		for _, p := range b.Expose {
-			port := p
-			if !strings.Contains(port, "/") {
-				port = port + "/tcp"
-			}
-			portBindings[nat.Port(port)] = []nat.PortBinding{
-				{HostIP: "127.0.0.1", HostPort: ""}, // empty = random host port
-			}
+		ports, err := b.exposedPorts()
+		if err != nil {
+			return nil, err
 		}
-		hc.PortBindings = portBindings
+		loopback := netip.AddrFrom4([4]byte{127, 0, 0, 1})
+		hc.PortBindings = make(network.PortMap, len(ports))
+		for port := range ports {
+			hc.PortBindings[port] = []network.PortBinding{{HostIP: loopback}}
+		}
 	}
 
 	// Network mode
@@ -231,7 +259,7 @@ func (b *BackendConfig) ToHostConfig(publishPorts bool) *container.HostConfig {
 		hc.NetworkMode = container.NetworkMode(b.NetworkMode)
 	}
 
-	return hc
+	return hc, nil
 }
 
 // Validate checks that required fields are present.
@@ -250,6 +278,12 @@ func (b *BackendConfig) Validate(serverHost string) error {
 	}
 	if b.ContainerPath != "" && !strings.HasPrefix(b.ContainerPath, "/") {
 		return fmt.Errorf("server[%s]: backend %s container_path must start with /", serverHost, b.ContainerName)
+	}
+	if _, err := b.exposedPorts(); err != nil {
+		return fmt.Errorf("server[%s]: %w", serverHost, err)
+	}
+	if _, err := b.dnsAddresses(); err != nil {
+		return fmt.Errorf("server[%s]: %w", serverHost, err)
 	}
 	return nil
 }

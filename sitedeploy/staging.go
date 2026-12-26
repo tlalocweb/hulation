@@ -12,9 +12,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/docker/docker/api/types/container"
-	"github.com/docker/docker/client"
 	"github.com/google/uuid"
+	"github.com/moby/moby/client"
 	"github.com/tlalocweb/hulation/backend"
 	"github.com/tlalocweb/hulation/config"
 	"github.com/tlalocweb/hulation/log"
@@ -74,7 +73,7 @@ func (sm *StagingManager) resolveHostPath(ctx context.Context, containerPath str
 		return containerPath
 	}
 
-	info, err := sm.cli.ContainerInspect(ctx, selfID)
+	info, err := sm.cli.ContainerInspect(ctx, selfID, client.ContainerInspectOptions{})
 	if err != nil {
 		log.Warnf("sitedeploy: staging: cannot inspect own container: %s", err)
 		return containerPath
@@ -83,7 +82,7 @@ func (sm *StagingManager) resolveHostPath(ctx context.Context, containerPath str
 	// Find the mount whose Destination is a prefix of containerPath
 	bestMatch := ""
 	bestSource := ""
-	for _, m := range info.Mounts {
+	for _, m := range info.Container.Mounts {
 		dest := m.Destination
 		if strings.HasPrefix(containerPath, dest) && len(dest) > len(bestMatch) {
 			bestMatch = dest
@@ -388,8 +387,8 @@ func (sm *StagingManager) StopStaging(serverID string) error {
 	// Stop and remove the container
 	if sc.ContainerID != "" {
 		timeout := 5
-		_ = sm.cli.ContainerStop(ctx, sc.ContainerID, container.StopOptions{Timeout: &timeout})
-		if err := sm.cli.ContainerRemove(ctx, sc.ContainerID, container.RemoveOptions{Force: true}); err != nil {
+		_, _ = sm.cli.ContainerStop(ctx, sc.ContainerID, client.ContainerStopOptions{Timeout: &timeout})
+		if _, err := sm.cli.ContainerRemove(ctx, sc.ContainerID, client.ContainerRemoveOptions{Force: true}); err != nil {
 			log.Warnf("sitedeploy: failed to remove staging container %s: %s", sc.ContainerID[:12], err)
 		} else {
 			log.Infof("sitedeploy: removed staging container %s for server %s", sc.ContainerID[:12], serverID)
