@@ -250,6 +250,18 @@ fcm:
   Inspect scored IPs with `hulactl badactors`.
 - **Authentication.** Admin and operator passwords use **OPAQUE PAKE** — the password never travels the wire, on login or rotation. **TOTP 2FA** (encrypted at rest), **OIDC SSO** (Google / GitHub / Microsoft) alongside internal accounts, and per-user, per-server access roles.
 
+### Repository security scans
+
+Run GitHub's default CodeQL setup on isolated self-hosted Linux workers with the
+`isolated-public-ci` label. Install Git and Node.js on the worker before enabling
+the label. The TypeScript extractor invokes `node` on the worker's `PATH`.
+Verify outbound HTTPS to GitHub's API and release asset hosts so the worker
+can download the analysis tools and upload results.
+
+The Go and end-to-end workflows select Linux x86-64 workers with the same label.
+Give each end-to-end worker its own disposable Docker daemon and keep deployment
+and signing credentials on separate workers.
+
 ## High availability
 
 Single-node Raft (`hashicorp/raft`) is the production storage default for non-analytics state (ACL, goals, reports, OPAQUE records). Solo installs auto-bootstrap on first boot with no extra configuration. Multi-node clustering is opt-in via a `team:` block; see [DEPLOYMENT.md](DEPLOYMENT.md).
