@@ -1,9 +1,11 @@
 <script lang="ts">
   import { onDestroy, onMount } from 'svelte';
-  import { base } from '$app/paths';
-  import { page } from '$app/stores';
   import { filters } from '$lib/filters';
   import { chat, type ChatSession } from '$lib/api/chat';
+  import { analyticsBasePath, currentPage } from '$lib/navigation';
+
+  const base = analyticsBasePath();
+  const page = currentPage();
 
   // All chats — paginated history table. Search box at the top
   // (debounced 300 ms) hits SearchMessages and merges in matched

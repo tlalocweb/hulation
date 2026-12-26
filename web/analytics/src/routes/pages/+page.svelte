@@ -1,7 +1,6 @@
 <script lang="ts">
   import { onDestroy } from 'svelte';
   import { goto } from '$app/navigation';
-  import { base } from '$app/paths';
   import { analytics } from '$lib/api/analytics';
   import { filters, setFilter, getSnapshot } from '$lib/filters';
   import { createQuery } from '$lib/useQuery';

@@ -17,7 +17,7 @@
 // have ~15 keys. If this grows, consider typed helpers per key.
 
 import { derived, get, writable, type Readable, type Writable } from 'svelte/store';
-import { browser } from '$app/environment';
+import { browser } from '$app/env';
 import type { Filters } from './api/types';
 
 export type FilterState = {
