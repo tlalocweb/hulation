@@ -53,7 +53,7 @@ jobs:
         with:
           persist-credentials: false
           repository: tlalocweb/clickhouse
-          ref: 51035495ccac1773314fbc2f702114c467171b4f
+          ref: e372046e1a5dacc962e84a530a64a588f20d52ad
           path: clickhouse
 
       # The test site is needed by suites 07/08/09/10/11 (build +

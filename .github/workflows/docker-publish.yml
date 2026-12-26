@@ -30,7 +30,7 @@ jobs:
         with:
           persist-credentials: false
           repository: tlalocweb/clickhouse
-          ref: 51035495ccac1773314fbc2f702114c467171b4f
+          ref: e372046e1a5dacc962e84a530a64a588f20d52ad
           path: clickhouse
 
       - name: Extract version
