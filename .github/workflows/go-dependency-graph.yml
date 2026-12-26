@@ -1,0 +1,150 @@
+name: Go dependency graph
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+    paths:
+      - .github/scripts/go-dependency-snapshot.py
+      - .github/workflows/go-dependency-graph.yml
+      - go.mod
+      - go.sum
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Submit the snapshot for the current main revision
+        type: boolean
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: go-dependency-graph-${{ github.ref }}-${{ github.event_name == 'push' || inputs.publish }}
+  cancel-in-progress: true
+
+env:
+  CLICKHOUSE_SHA: e372046e1a5dacc962e84a530a64a588f20d52ad
+
+jobs:
+  collect:
+    if: >-
+      github.repository == 'tlalocweb/hulation'
+      && (github.event_name != 'pull_request'
+      || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: [self-hosted, Linux, X64, isolated-public-ci]
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+      snapshot-sha256: ${{ steps.snapshot.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          path: hulation
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          repository: tlalocweb/clickhouse
+          ref: ${{ env.CLICKHOUSE_SHA }}
+          path: clickhouse
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: hulation/go.mod
+          cache: false
+
+      - name: Resolve the locked Go graph
+        id: snapshot
+        working-directory: hulation
+        shell: bash
+        env:
+          GOENV: 'off'
+          GOWORK: 'off'
+          GOTOOLCHAIN: local
+          GOFLAGS: ''
+          GOOS: linux
+          GOARCH: amd64
+          CGO_ENABLED: '1'
+          SNAPSHOT: ${{ runner.temp }}/go-graph-${{ github.run_id }}-${{ github.run_attempt }}.json
+        run: |
+          python3 .github/scripts/go-dependency-snapshot.py "$SNAPSHOT"
+          git diff --exit-code HEAD -- go.mod go.sum
+          checksum=$(sha256sum -- "$SNAPSHOT")
+          printf 'sha256=%s\n' "${checksum%% *}" >> "$GITHUB_OUTPUT"
+
+      - name: Store the snapshot
+        id: upload
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: go-dependency-graph-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/go-graph-${{ github.run_id }}-${{ github.run_attempt }}.json
+          if-no-files-found: error
+          retention-days: 7
+
+  submit:
+    if: >-
+      github.repository == 'tlalocweb/hulation' && github.ref == 'refs/heads/main'
+      && (github.event_name == 'push'
+      || (github.event_name == 'workflow_dispatch' && inputs.publish))
+    needs: collect
+    runs-on: [self-hosted, Linux, X64, isolated-public-ci]
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Retrieve the verified snapshot
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          artifact-ids: ${{ needs.collect.outputs.artifact-id }}
+          path: ${{ runner.temp }}/go-graph-submit-${{ github.run_id }}-${{ github.run_attempt }}
+          merge-multiple: true
+
+      - name: Submit the current main snapshot
+        shell: bash
+        env:
+          SNAPSHOT_DIRECTORY: ${{ runner.temp }}/go-graph-submit-${{ github.run_id }}-${{ github.run_attempt }}
+          SNAPSHOT_SHA256: ${{ needs.collect.outputs.snapshot-sha256 }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          shopt -s nullglob
+          files=("$SNAPSHOT_DIRECTORY"/go-graph-"$GITHUB_RUN_ID"-*.json)
+          test "${#files[@]}" -eq 1
+          snapshot=${files[0]}
+          [[ "$SNAPSHOT_SHA256" =~ ^[a-f0-9]{64}$ ]]
+          printf '%s  %s\n' "$SNAPSHOT_SHA256" "$snapshot" | sha256sum -c - > /dev/null
+
+          jq -e --arg sha "$GITHUB_SHA" --arg run "$GITHUB_RUN_ID" '
+            .version == 0 and .sha == $sha and .ref == "refs/heads/main"
+            and .job.id == $run and .job.correlator == "hula-locked-go-dependencies"
+            and .detector.name == "Hula Go module graph"
+            and (.manifests | keys) == ["go.mod"]
+            and .manifests["go.mod"].file.source_location == "go.mod"
+            and (.manifests["go.mod"].resolved | length) > 0
+          ' "$snapshot" > /dev/null
+
+          api_request() {
+            printf 'Authorization: Bearer %s\n' "$GITHUB_TOKEN" |
+              curl --disable --silent --show-error --fail --max-time 30 --proto '=https' \
+                --header @- --header 'Accept: application/vnd.github+json' \
+                --header 'X-GitHub-Api-Version: 2026-03-10' "$@"
+          }
+
+          repo_api="$GITHUB_API_URL/repos/$GITHUB_REPOSITORY"
+          current_revision=$(api_request "$repo_api/git/ref/heads/main" | jq -er '.object.sha')
+          if [[ "$current_revision" != "$GITHUB_SHA" ]]; then
+            printf '%s\n' 'A newer main revision superseded this snapshot.'
+            exit 0
+          fi
+
+          response=$(mktemp)
+          trap 'rm -f -- "$response"' EXIT
+          http_status=$(api_request --request POST --header 'Content-Type: application/json' \
+            --data-binary "@$snapshot" --output "$response" --write-out '%{http_code}' \
+            "$repo_api/dependency-graph/snapshots")
+          test "$http_status" = 201
+          snapshot_id=$(jq -er 'select(.result == "SUCCESS") | .id | numbers' "$response")
+          printf 'Accepted dependency snapshot %s.\n' "$snapshot_id"
