@@ -25,6 +25,7 @@ jobs:
     runs-on: [self-hosted, Linux, X64, isolated-public-ci]
     timeout-minutes: 75
     env:
+      DOCKER_DEFAULT_PLATFORM: linux/amd64
       # The harness reads TEST_SITE_SRC at setup time. We check
       # the test site out into ${{ github.workspace }}/test-site
       # below and point the env var at it.
@@ -155,14 +156,12 @@ jobs:
             || true
           docker ps -a --no-trunc > test/e2e/workdir/logs/docker-ps.log 2>&1 || true
 
-      - name: Upload e2e workdir on failure
+      - name: Upload E2E logs on failure
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: e2e-workdir-${{ github.run_id }}-${{ github.run_attempt }}
-          path: |
-            hulation/test/e2e/workdir/
-            !hulation/test/e2e/workdir/certs/*-key.pem
+          path: hulation/test/e2e/workdir/logs/
           if-no-files-found: ignore
           retention-days: 7
 
@@ -170,6 +169,6 @@ jobs:
         if: always()
         working-directory: hulation
         run: |
-          docker compose -p hula-e2e \
+          docker compose --profile '*' -p hula-e2e \
             -f test/e2e/fixtures/docker-compose.yaml \
-            down -v --timeout 5 || true
+            down -v --remove-orphans --timeout 5 || true

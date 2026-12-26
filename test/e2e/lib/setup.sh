@@ -222,7 +222,17 @@ start_stack() {
         docker compose -p "$COMPOSE_PROJECT" -f "$COMPOSE_FILE" "$@"
     }
     # Clean any stale stack first
-    dc down -v --remove-orphans 2>/dev/null || true
+    dc --profile '*' down -v --remove-orphans 2>/dev/null || true
+    # Refresh external fixtures when the worker explicitly selects a platform.
+    # Compose can otherwise reuse a cached tag for the daemon's architecture.
+    if [ -n "${DOCKER_DEFAULT_PLATFORM:-}" ]; then
+        local images image
+        images=$(dc --profile '*' config --images) || exit 1
+        while IFS= read -r image; do
+            [ "$image" = hula:local ] && continue
+            docker pull --platform "$DOCKER_DEFAULT_PLATFORM" "$image" || exit 1
+        done < <(printf '%s\n' "$images" | sort -u)
+    fi
     # forwarder-recorder is the http-recorder sidecar used by suite 36
     # (Phase 4c.2 forwarder e2e). Tiny python service; bringing it up
     # unconditionally keeps the suite from pass-skipping silently.
@@ -230,7 +240,7 @@ start_stack() {
     # rationale — start it up-front so the suite exercises real forwarding
     # instead of silently skipping). hula-devca is NOT started here; it has
     # its own compose profile and suite 42 brings it up on demand.
-    dc up -d hula-clickhouse hula forwarder-recorder http-echo
+    dc up -d hula-clickhouse hula forwarder-recorder http-echo || exit 1
 
     echo "--- Waiting for /hulastatus ---"
     # Use the test-runner profile to hit hulastatus with the self-signed cert trusted

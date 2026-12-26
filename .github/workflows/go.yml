@@ -53,6 +53,9 @@ jobs:
   # => ../clickhouse` directive in go.mod resolves.
   unit-tests:
     runs-on: [self-hosted, Linux, X64, isolated-public-ci]
+    env:
+      DOCKER_DEFAULT_PLATFORM: linux/amd64
+      HULA_CLICKHOUSE_TEST_CONTAINER: hulation-unit-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
     - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       with:
@@ -79,21 +82,19 @@ jobs:
     # test/clickhouse-config/users.d so the `default` user accepts the
     # host→container TCP hop, then waits for it to answer before testing.
     - name: Start ClickHouse for tests
+      working-directory: hulation
       run: |
-        cd hulation && bash start-clickhouse-for-test.sh
-        for i in $(seq 1 30); do
-          if curl -sf http://localhost:8133/ping >/dev/null 2>&1; then
-            echo "ClickHouse ready after ${i} attempt(s)"; break
-          fi
-          echo "waiting for ClickHouse... (${i}/30)"; sleep 2
-        done
-        # start-clickhouse-for-test.sh bind-mounts ./test_ch_data (a repo
-        # subdir) into the container; ClickHouse writes it as its own uid with
-        # 0750 perms (e.g. test_ch_data/access), which the runner user can't
-        # traverse — so `go test ./...`'s package walk fails with
-        # "permission denied". Make the data/log dirs traversable (read+exec
-        # only, no write) so the walk succeeds. Harmless to the running server.
-        sudo chmod -R a+rX test_ch_data test_ch_logs 2>/dev/null || true
+        bash start-clickhouse-for-test.sh --ephemeral
+        curl --fail --silent --show-error --retry 30 --retry-all-errors \
+          --retry-delay 2 --retry-max-time 60 --max-time 3 \
+          http://127.0.0.1:8133/ping >/dev/null
 
     - name: Test
       run: cd hulation && go test ./... -count=1
+
+    - name: Remove the ClickHouse test container and its volumes
+      if: always()
+      run: |
+        if docker container inspect "$HULA_CLICKHOUSE_TEST_CONTAINER" >/dev/null 2>&1; then
+          docker container rm --force --volumes "$HULA_CLICKHOUSE_TEST_CONTAINER"
+        fi

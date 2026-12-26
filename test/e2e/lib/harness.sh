@@ -104,9 +104,9 @@ runner_shell() {
 runner_preamble() {
     cat <<'PREAMBLE'
         if ! command -v curl >/dev/null 2>&1 || ! command -v websocat >/dev/null 2>&1; then
-          apk add --no-cache ca-certificates curl jq websocat >/dev/null 2>&1
+          apk add --no-cache ca-certificates curl jq websocat >/dev/null 2>&1 || exit 1
         fi
-        update-ca-certificates >/dev/null 2>&1
+        update-ca-certificates >/dev/null 2>&1 || exit 1
         HULA_IP=$(getent hosts hula | awk "{print \$1}")
         echo "$HULA_IP hula.test.local site.test.local staging.test.local seed.test.local seed-cookieless.test.local hugo-min.test.local mkdocs-min.test.local proxy.test.local" >> /etc/hosts
 PREAMBLE
@@ -137,8 +137,22 @@ PREAMBLE
 # Usage: runner_shell_bg <container-name> '<shell command>'
 runner_shell_bg() {
     local name="$1" cmd="$2"
+    local attempt running
     dcq run -T -d --name "$name" --entrypoint /bin/sh hulactl-runner -c "$(runner_preamble)"'
-        '"$cmd" >/dev/null 2>&1 || true
+        echo "Hula E2E runner setup complete"
+        '"$cmd" >/dev/null 2>&1 || return 1
+
+    # Suite timeouts measure the client exchange after dependency installation.
+    for attempt in {1..30}; do
+        running=$(docker inspect --format '{{.State.Running}}' "$name" 2>/dev/null) || break
+        if docker logs "$name" 2>&1 | grep -Fx 'Hula E2E runner setup complete' >/dev/null; then
+            return 0
+        fi
+        [ "$running" = true ] || break
+        sleep 1
+    done
+    echo "Detached test runner did not finish setup: $name" >&2
+    return 1
 }
 
 # Run the `auth` command non-interactively using HULACTL_IDENTITY and
