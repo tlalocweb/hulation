@@ -32,7 +32,7 @@ jobs:
       github.repository == 'tlalocweb/hulation'
       && (github.event_name != 'pull_request'
       || github.event.pull_request.head.repo.full_name == github.repository)
-    runs-on: [self-hosted, Linux, X64, isolated-public-ci]
+    runs-on: [self-hosted, Linux, hula-go-graph]
     timeout-minutes: 15
     permissions:
       contents: read
@@ -91,7 +91,7 @@ jobs:
       && (github.event_name == 'push'
       || (github.event_name == 'workflow_dispatch' && inputs.publish))
     needs: collect
-    runs-on: [self-hosted, Linux, X64, isolated-public-ci]
+    runs-on: [self-hosted, Linux, hula-go-graph]
     timeout-minutes: 5
     permissions:
       contents: write
