@@ -6,9 +6,8 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/docker/docker/api/types/container"
-	"github.com/docker/docker/client"
-	"github.com/docker/docker/pkg/stdcopy"
+	"github.com/moby/moby/api/pkg/stdcopy"
+	"github.com/moby/moby/client"
 	"github.com/tlalocweb/hulation/log"
 )
 
@@ -41,7 +40,7 @@ func (l *LogConfig) Effective() (enabled, colored bool) {
 // understands.
 func streamContainerLogs(ctx context.Context, cli *client.Client, name string, colored bool) {
 	go func() {
-		opts := container.LogsOptions{
+		opts := client.ContainerLogsOptions{
 			ShowStdout: true,
 			ShowStderr: true,
 			Follow:     true,

@@ -52,6 +52,8 @@ preflight() {
     command -v go >/dev/null 2>&1 || [ -x "$REPO_ROOT/.bin/go/bin/go" ] || missing+=(go)
     command -v jq >/dev/null 2>&1 || missing+=(jq)
     command -v openssl >/dev/null 2>&1 || missing+=(openssl)
+    command -v envsubst >/dev/null 2>&1 || missing+=(envsubst)
+    command -v python3 >/dev/null 2>&1 || missing+=(python3)
     # mkcert is optional — we fall back to openssl self-signed if absent
     if [ ${#missing[@]} -ne 0 ]; then
         echo "ERROR: missing prerequisites: ${missing[*]}" >&2
@@ -205,7 +207,10 @@ render_config() {
     jwt_key=$(openssl rand -base64 32 2>/dev/null || head -c 32 /dev/urandom | base64)
     export JWT_KEY="$jwt_key"
     # envsubst replaces ${VAR} references but leaves {{env:...}} alone (hula's own substitution).
-    envsubst '${ADMIN_ARGON_HASH} ${JWT_KEY} ${TEST_SITE_SRC}' < "$tmpl" > "$out"
+    if ! envsubst '${ADMIN_ARGON_HASH} ${JWT_KEY} ${TEST_SITE_SRC}' < "$tmpl" > "$out" || [ ! -s "$out" ]; then
+        echo "ERROR: could not render $out" >&2
+        exit 1
+    fi
     echo "  wrote $out"
 }
 
@@ -217,7 +222,17 @@ start_stack() {
         docker compose -p "$COMPOSE_PROJECT" -f "$COMPOSE_FILE" "$@"
     }
     # Clean any stale stack first
-    dc down -v --remove-orphans 2>/dev/null || true
+    dc --profile '*' down -v --remove-orphans 2>/dev/null || true
+    # Refresh external fixtures when the worker explicitly selects a platform.
+    # Compose can otherwise reuse a cached tag for the daemon's architecture.
+    if [ -n "${DOCKER_DEFAULT_PLATFORM:-}" ]; then
+        local images image
+        images=$(dc --profile '*' config --images) || exit 1
+        while IFS= read -r image; do
+            [ "$image" = hula:local ] && continue
+            docker pull --platform "$DOCKER_DEFAULT_PLATFORM" "$image" || exit 1
+        done < <(printf '%s\n' "$images" | sort -u)
+    fi
     # forwarder-recorder is the http-recorder sidecar used by suite 36
     # (Phase 4c.2 forwarder e2e). Tiny python service; bringing it up
     # unconditionally keeps the suite from pass-skipping silently.
@@ -225,7 +240,7 @@ start_stack() {
     # rationale — start it up-front so the suite exercises real forwarding
     # instead of silently skipping). hula-devca is NOT started here; it has
     # its own compose profile and suite 42 brings it up on demand.
-    dc up -d hula-clickhouse hula forwarder-recorder http-echo
+    dc up -d hula-clickhouse hula forwarder-recorder http-echo || exit 1
 
     echo "--- Waiting for /hulastatus ---"
     # Use the test-runner profile to hit hulastatus with the self-signed cert trusted
@@ -354,10 +369,13 @@ prepare_test_site() {
         exit 1
     fi
     rm -f "$WORKDIR/bare-clone.err"
-    # Bare clones from a non-bare working tree might end up with HEAD
-    # set to whatever was checked out. Make sure the default branch
-    # exists in the bare repo (CloneOrPull will ask for `main`).
-    (cd "$bare" && git symbolic-ref HEAD refs/heads/main 2>/dev/null || true)
+    # A clone of a detached checkout can have a valid HEAD without a main ref.
+    # The staging service clones main, so seed it from the checked-out commit.
+    if ! git -C "$bare" update-ref refs/heads/main HEAD ||
+        ! git -C "$bare" symbolic-ref HEAD refs/heads/main; then
+        echo "ERROR: could not seed the staging test site branch" >&2
+        exit 1
+    fi
     export TEST_SITE_BARE="$bare"
     echo "  prepared bare repo at $bare for staging push tests"
 }

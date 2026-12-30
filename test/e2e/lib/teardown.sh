@@ -7,7 +7,7 @@ e2e_teardown() {
     echo ""
     echo "--- Teardown ---"
     if [ -n "${COMPOSE_PROJECT:-}" ] && [ -n "${COMPOSE_FILE:-}" ]; then
-        docker compose -p "$COMPOSE_PROJECT" -f "$COMPOSE_FILE" \
+        docker compose --profile '*' -p "$COMPOSE_PROJECT" -f "$COMPOSE_FILE" \
             down -v --remove-orphans 2>/dev/null || true
     fi
     # Remove any stray builder containers that hula spawned.

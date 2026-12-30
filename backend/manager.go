@@ -2,17 +2,15 @@ package backend
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"fmt"
-	"io"
 	"strings"
 	"sync"
 
-	"github.com/docker/docker/api/types/container"
-	"github.com/docker/docker/api/types/image"
-	"github.com/docker/docker/api/types/network"
-	"github.com/docker/docker/api/types/registry"
-	"github.com/docker/docker/client"
-	"github.com/docker/go-connections/nat"
+	"github.com/moby/moby/api/types/network"
+	"github.com/moby/moby/api/types/registry"
+	"github.com/moby/moby/client"
 	"github.com/tlalocweb/hulation/log"
 )
 
@@ -36,14 +34,14 @@ type Manager struct {
 // logCfg controls backend stdout/stderr passthrough into hula's log
 // stream. nil receiver = passthrough on, colorized.
 func NewManager(registries map[string]*RegistryConfig, logCfg *LogConfig) (*Manager, error) {
-	cli, err := client.NewClientWithOpts(client.FromEnv, client.WithAPIVersionNegotiation())
+	cli, err := client.New(client.FromEnv)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create Docker client: %w", err)
 	}
 
 	// Verify Docker is reachable
 	ctx := context.Background()
-	_, err = cli.Ping(ctx)
+	_, err = cli.Ping(ctx, client.PingOptions{NegotiateAPIVersion: true})
 	if err != nil {
 		cli.Close()
 		return nil, fmt.Errorf("Docker daemon not reachable: %w", err)
@@ -202,11 +200,11 @@ func (m *Manager) StopAll(ctx context.Context) error {
 	for name, id := range containersCopy {
 		log.Infof("backend: stopping container %s (%s)", name, id[:12])
 		timeout := 10 // seconds
-		err := m.cli.ContainerStop(ctx, id, container.StopOptions{Timeout: &timeout})
+		_, err := m.cli.ContainerStop(ctx, id, client.ContainerStopOptions{Timeout: &timeout})
 		if err != nil {
 			log.Errorf("backend: error stopping container %s: %s", name, err)
 		}
-		err = m.cli.ContainerRemove(ctx, id, container.RemoveOptions{Force: true})
+		_, err = m.cli.ContainerRemove(ctx, id, client.ContainerRemoveOptions{Force: true})
 		if err != nil {
 			log.Errorf("backend: error removing container %s: %s", name, err)
 		}
@@ -216,9 +214,9 @@ func (m *Manager) StopAll(ctx context.Context) error {
 	for serverHost, networkID := range networksCopy {
 		// Disconnect self first
 		if m.inDocker && m.selfID != "" {
-			_ = m.cli.NetworkDisconnect(ctx, networkID, m.selfID, true)
+			_, _ = m.cli.NetworkDisconnect(ctx, networkID, client.NetworkDisconnectOptions{Container: m.selfID, Force: true})
 		}
-		err := m.cli.NetworkRemove(ctx, networkID)
+		_, err := m.cli.NetworkRemove(ctx, networkID, client.NetworkRemoveOptions{})
 		if err != nil {
 			log.Errorf("backend: error removing network for %s: %s", serverHost, err)
 		} else {
@@ -238,7 +236,7 @@ func (m *Manager) StopAll(ctx context.Context) error {
 // If the image already exists locally, the pull is skipped.
 func (m *Manager) pullImage(ctx context.Context, imageName string) error {
 	// Check if image exists locally
-	_, _, err := m.cli.ImageInspectWithRaw(ctx, imageName)
+	_, err := m.cli.ImageInspect(ctx, imageName)
 	if err == nil {
 		log.Infof("backend: image %s found locally, skipping pull", imageName)
 		return nil
@@ -246,19 +244,19 @@ func (m *Manager) pullImage(ctx context.Context, imageName string) error {
 
 	log.Infof("backend: pulling image %s", imageName)
 
-	pullOpts := image.PullOptions{}
+	pullOpts := client.ImagePullOptions{}
 	if auth := m.getAuthForImage(imageName); auth != "" {
 		pullOpts.RegistryAuth = auth
 		log.Debugf("backend: using registry credentials for %s", imageName)
 	}
 
-	reader, err := m.cli.ImagePull(ctx, imageName, pullOpts)
+	pull, err := m.cli.ImagePull(ctx, imageName, pullOpts)
 	if err != nil {
 		return fmt.Errorf("failed to pull image %s: %w", imageName, err)
 	}
-	defer reader.Close()
-	// Drain the reader to complete the pull
-	_, _ = io.Copy(io.Discard, reader)
+	if err := pull.Wait(ctx); err != nil {
+		return fmt.Errorf("failed to pull image %s: %w", imageName, err)
+	}
 	log.Infof("backend: pulled image %s", imageName)
 	return nil
 }
@@ -289,21 +287,21 @@ func (m *Manager) getAuthForImage(imageName string) string {
 		Password:      reg.Password,
 		ServerAddress: reg.Server,
 	}
-	encoded, err := registry.EncodeAuthConfig(authConfig)
+	encoded, err := json.Marshal(authConfig)
 	if err != nil {
 		log.Errorf("backend: failed to encode registry auth for %s: %s", registryHost, err)
 		return ""
 	}
-	return encoded
+	return base64.URLEncoding.EncodeToString(encoded)
 }
 
 // createAndStartContainer creates and starts a Docker container for a backend.
 func (m *Manager) createAndStartContainer(ctx context.Context, b *BackendConfig, networkID, netName string) error {
 	// Check if container already exists
-	existing, err := m.cli.ContainerInspect(ctx, b.ContainerName)
-	if err == nil {
-		// Container exists
-		if existing.State.Running {
+	inspect, inspectErr := m.cli.ContainerInspect(ctx, b.ContainerName, client.ContainerInspectOptions{})
+	if inspectErr == nil {
+		existing := inspect.Container
+		if existing.State != nil && existing.State.Running {
 			log.Infof("backend: container %s already running (id=%s)", b.ContainerName, existing.ID[:12])
 			b.SetContainerID(existing.ID)
 			m.mu.Lock()
@@ -317,13 +315,20 @@ func (m *Manager) createAndStartContainer(ctx context.Context, b *BackendConfig,
 			m.startLogPassthrough(b)
 			return nil
 		}
-		// Exists but not running — remove and recreate
-		log.Infof("backend: removing stopped container %s", b.ContainerName)
-		_ = m.cli.ContainerRemove(ctx, existing.ID, container.RemoveOptions{Force: true})
 	}
 
-	containerCfg := b.ToContainerConfig()
-	hostCfg := b.ToHostConfig(!m.inDocker)
+	containerCfg, err := b.ToContainerConfig()
+	if err != nil {
+		return err
+	}
+	hostCfg, err := b.ToHostConfig(!m.inDocker)
+	if err != nil {
+		return err
+	}
+	if inspectErr == nil {
+		log.Infof("backend: removing stopped container %s", b.ContainerName)
+		_, _ = m.cli.ContainerRemove(ctx, inspect.Container.ID, client.ContainerRemoveOptions{Force: true})
+	}
 
 	// Networking: attach to the server's network
 	networkingCfg := &network.NetworkingConfig{
@@ -334,7 +339,9 @@ func (m *Manager) createAndStartContainer(ctx context.Context, b *BackendConfig,
 		},
 	}
 
-	resp, err := m.cli.ContainerCreate(ctx, containerCfg, hostCfg, networkingCfg, nil, b.ContainerName)
+	resp, err := m.cli.ContainerCreate(ctx, client.ContainerCreateOptions{
+		Config: containerCfg, HostConfig: hostCfg, NetworkingConfig: networkingCfg, Name: b.ContainerName,
+	})
 	if err != nil {
 		return fmt.Errorf("failed to create container %s: %w", b.ContainerName, err)
 	}
@@ -351,7 +358,7 @@ func (m *Manager) createAndStartContainer(ctx context.Context, b *BackendConfig,
 	m.mu.Unlock()
 
 	// Start the container
-	err = m.cli.ContainerStart(ctx, resp.ID, container.StartOptions{})
+	_, err = m.cli.ContainerStart(ctx, resp.ID, client.ContainerStartOptions{})
 	if err != nil {
 		return fmt.Errorf("failed to start container %s: %w", b.ContainerName, err)
 	}
@@ -405,12 +412,12 @@ func (m *Manager) stopAndRemoveContainer(ctx context.Context, b *BackendConfig) 
 	}
 
 	timeout := 10
-	err := m.cli.ContainerStop(ctx, id, container.StopOptions{Timeout: &timeout})
+	_, err := m.cli.ContainerStop(ctx, id, client.ContainerStopOptions{Timeout: &timeout})
 	if err != nil {
 		log.Warnf("backend: error stopping container %s: %s", b.ContainerName, err)
 	}
 
-	err = m.cli.ContainerRemove(ctx, id, container.RemoveOptions{Force: true})
+	_, err = m.cli.ContainerRemove(ctx, id, client.ContainerRemoveOptions{Force: true})
 	if err != nil {
 		return fmt.Errorf("failed to remove container %s: %w", b.ContainerName, err)
 	}
@@ -440,25 +447,15 @@ func (m *Manager) resolveAddress(b *BackendConfig) {
 	}
 
 	// Outside Docker: inspect the container to find the published host port
-	info, err := m.cli.ContainerInspect(context.Background(), b.GetContainerID())
+	inspect, err := m.cli.ContainerInspect(context.Background(), b.GetContainerID(), client.ContainerInspectOptions{})
 	if err != nil {
 		log.Warnf("backend: could not inspect container %s, falling back to localhost:%s", b.ContainerName, port)
 		b.SetResolvedAddr(fmt.Sprintf("127.0.0.1:%s", port))
 		return
 	}
 
-	portKey := port + "/tcp"
-	if bindings, ok := info.NetworkSettings.Ports[nat.Port(portKey)]; ok && len(bindings) > 0 {
-		hostPort := bindings[0].HostPort
-		b.SetResolvedAddr(fmt.Sprintf("127.0.0.1:%s", hostPort))
-		log.Debugf("backend: %s published on host port %s", b.ContainerName, hostPort)
-		return
-	}
-
-	// Fallback: try without /tcp suffix
-	for natPort, bindings := range info.NetworkSettings.Ports {
-		if strings.HasPrefix(string(natPort), port) && len(bindings) > 0 {
-			hostPort := bindings[0].HostPort
+	if settings := inspect.Container.NetworkSettings; settings != nil {
+		if hostPort := publishedHostPort(settings.Ports, port); hostPort != "" {
 			b.SetResolvedAddr(fmt.Sprintf("127.0.0.1:%s", hostPort))
 			return
 		}
@@ -468,3 +465,19 @@ func (m *Manager) resolveAddress(b *BackendConfig) {
 	b.SetResolvedAddr(fmt.Sprintf("127.0.0.1:%s", port))
 }
 
+// Prefer the TCP binding and only consider other protocols for the same port.
+func publishedHostPort(ports network.PortMap, exposed string) string {
+	wanted, err := network.ParsePort(exposed)
+	if err != nil {
+		return ""
+	}
+	if bindings := ports[wanted]; len(bindings) > 0 && bindings[0].HostPort != "" {
+		return bindings[0].HostPort
+	}
+	for port, bindings := range ports {
+		if port.Num() == wanted.Num() && len(bindings) > 0 && bindings[0].HostPort != "" {
+			return bindings[0].HostPort
+		}
+	}
+	return ""
+}

@@ -14,9 +14,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/docker/docker/api/types/build"
-	"github.com/docker/docker/api/types/container"
-	"github.com/docker/docker/client"
+	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/client"
 	"github.com/tlalocweb/hulation/log"
 )
 
@@ -45,13 +44,13 @@ const builderNamePrefix = "hula-builder-"
 //
 // Called from NewBuildManager.
 func sweepOrphanBuilders(ctx context.Context, cli *client.Client) {
-	containers, err := cli.ContainerList(ctx, container.ListOptions{All: true})
+	containers, err := cli.ContainerList(ctx, client.ContainerListOptions{All: true})
 	if err != nil {
 		log.Warnf("sitedeploy: orphan-builder sweep: list failed: %s", err)
 		return
 	}
 	removed := 0
-	for _, c := range containers {
+	for _, c := range containers.Items {
 		// Container.Names from the API is a list of strings each
 		// prefixed with "/" (legacy linker artefact). Strip and check.
 		isOrphan := false
@@ -64,7 +63,7 @@ func sweepOrphanBuilders(ctx context.Context, cli *client.Client) {
 		if !isOrphan {
 			continue
 		}
-		err := cli.ContainerRemove(ctx, c.ID, container.RemoveOptions{Force: true})
+		_, err := cli.ContainerRemove(ctx, c.ID, client.ContainerRemoveOptions{Force: true})
 		if err != nil {
 			log.Warnf("sitedeploy: orphan-builder sweep: remove %s failed: %s", c.ID[:12], err)
 			continue
@@ -83,7 +82,7 @@ func newBuilderContainer(cli *client.Client) *BuilderContainer {
 
 // ensureImage checks that the builder image exists locally.
 func (bc *BuilderContainer) ensureImage(ctx context.Context, imageName string) error {
-	_, _, err := bc.cli.ImageInspectWithRaw(ctx, imageName)
+	_, err := bc.cli.ImageInspect(ctx, imageName)
 	if err != nil {
 		return fmt.Errorf("builder image %q not found locally. Load it with: docker load < %s.tar.gz", imageName, imageName)
 	}
@@ -100,7 +99,7 @@ func (bc *BuilderContainer) buildDerivedImage(ctx context.Context, baseImage, pr
 	derivedName := "hula-builder-derived-" + hash
 
 	// Check if derived image already exists
-	_, _, err := bc.cli.ImageInspectWithRaw(ctx, derivedName)
+	_, err := bc.cli.ImageInspect(ctx, derivedName)
 	if err == nil {
 		log.Infof("sitedeploy: using cached derived image %s", derivedName)
 		bc.imageName = derivedName
@@ -130,7 +129,7 @@ func (bc *BuilderContainer) buildDerivedImage(ctx context.Context, baseImage, pr
 	}
 
 	// Build the image
-	resp, err := bc.cli.ImageBuild(ctx, &buf, build.ImageBuildOptions{
+	resp, err := bc.cli.ImageBuild(ctx, &buf, client.ImageBuildOptions{
 		Tags:       []string{derivedName},
 		Dockerfile: "Dockerfile",
 		Remove:     true,
@@ -176,14 +175,14 @@ func (bc *BuilderContainer) startContainer(ctx context.Context, commandList stri
 		hostCfg.Binds = binds
 	}
 
-	resp, err := bc.cli.ContainerCreate(ctx, cfg, hostCfg, nil, nil, containerName)
+	resp, err := bc.cli.ContainerCreate(ctx, client.ContainerCreateOptions{Config: cfg, HostConfig: hostCfg, Name: containerName})
 	if err != nil {
 		return nil, nil, fmt.Errorf("creating builder container: %w", err)
 	}
 	bc.containerID = resp.ID
 
 	// Attach to the container to get stdin/stdout streams
-	attachResp, err := bc.cli.ContainerAttach(ctx, bc.containerID, container.AttachOptions{
+	attachResp, err := bc.cli.ContainerAttach(ctx, bc.containerID, client.ContainerAttachOptions{
 		Stream: true,
 		Stdin:  true,
 		Stdout: true,
@@ -195,7 +194,7 @@ func (bc *BuilderContainer) startContainer(ctx context.Context, commandList stri
 	}
 
 	// Start the container
-	if err := bc.cli.ContainerStart(ctx, bc.containerID, container.StartOptions{}); err != nil {
+	if _, err := bc.cli.ContainerStart(ctx, bc.containerID, client.ContainerStartOptions{}); err != nil {
 		attachResp.Close()
 		bc.cleanup(ctx)
 		return nil, nil, fmt.Errorf("starting builder container: %w", err)
@@ -208,16 +207,19 @@ func (bc *BuilderContainer) startContainer(ctx context.Context, commandList stri
 
 // copyToContainer copies a tarball into the container at the specified path.
 func (bc *BuilderContainer) copyToContainer(ctx context.Context, destPath string, content io.Reader) error {
-	return bc.cli.CopyToContainer(ctx, bc.containerID, destPath, content, container.CopyToContainerOptions{})
+	_, err := bc.cli.CopyToContainer(ctx, bc.containerID, client.CopyToContainerOptions{
+		DestinationPath: destPath, Content: content,
+	})
+	return err
 }
 
 // copyFromContainer extracts a file/directory from the container.
 func (bc *BuilderContainer) copyFromContainer(ctx context.Context, srcPath string) (io.ReadCloser, error) {
-	reader, _, err := bc.cli.CopyFromContainer(ctx, bc.containerID, srcPath)
+	result, err := bc.cli.CopyFromContainer(ctx, bc.containerID, client.CopyFromContainerOptions{SourcePath: srcPath})
 	if err != nil {
 		return nil, fmt.Errorf("copying from container path %s: %w", srcPath, err)
 	}
-	return reader, nil
+	return result.Content, nil
 }
 
 // cleanup stops and removes the builder container.
@@ -237,8 +239,8 @@ func (bc *BuilderContainer) cleanup(_ context.Context) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	timeout := 5
-	_ = bc.cli.ContainerStop(ctx, bc.containerID, container.StopOptions{Timeout: &timeout})
-	err := bc.cli.ContainerRemove(ctx, bc.containerID, container.RemoveOptions{Force: true})
+	_, _ = bc.cli.ContainerStop(ctx, bc.containerID, client.ContainerStopOptions{Timeout: &timeout})
+	_, err := bc.cli.ContainerRemove(ctx, bc.containerID, client.ContainerRemoveOptions{Force: true})
 	if err != nil {
 		log.Warnf("sitedeploy: failed to remove builder container %s: %s", bc.containerID[:12], err)
 	} else {

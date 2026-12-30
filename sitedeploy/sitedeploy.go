@@ -12,9 +12,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/docker/docker/client"
 	gogit "github.com/go-git/go-git/v5"
 	"github.com/google/uuid"
+	"github.com/moby/moby/client"
 	"github.com/tlalocweb/hulation/config"
 	"github.com/tlalocweb/hulation/log"
 )
@@ -168,13 +168,13 @@ func NewBuildManager() (*BuildManager, error) {
 		return nil, fmt.Errorf("git not found in PATH: site deployment requires git to be installed")
 	}
 
-	cli, err := client.NewClientWithOpts(client.FromEnv, client.WithAPIVersionNegotiation())
+	cli, err := client.New(client.FromEnv)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create Docker client for site deploy: %w (if running in Docker, ensure /var/run/docker.sock is mounted)", err)
 	}
 
 	ctx := context.Background()
-	if _, err := cli.Ping(ctx); err != nil {
+	if _, err := cli.Ping(ctx, client.PingOptions{NegotiateAPIVersion: true}); err != nil {
 		cli.Close()
 		return nil, fmt.Errorf("Docker daemon not reachable for site deploy: %w (if running in Docker, mount -v /var/run/docker.sock:/var/run/docker.sock)", err)
 	}

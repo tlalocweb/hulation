@@ -12,7 +12,7 @@ import (
 )
 
 func (c *Client) LanderCreate(modelreq string) (ret *handler.LanderPostResp, err error) {
-	url := fmt.Sprintf("%s://%s:%d%s/api/lander/create", c.proto, c.host, c.port, c.path)
+	url := c.apiUrl + "/api/lander/create"
 
 	if c.token == "" {
 		c.errout("No token\n")
@@ -41,9 +41,8 @@ func (c *Client) LanderCreate(modelreq string) (ret *handler.LanderPostResp, err
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+c.token)
 
-	client := &http.Client{Timeout: time.Second * 10}
 	clientresp := NewResponse()
-	resp, err := client.Do(req)
+	resp, err := c.doWithTimeout(req, 10*time.Second)
 	if err != nil {
 		err = &ClientError{RootCause: fmt.Errorf("error sending request: %v", err)}
 		return
@@ -100,9 +99,8 @@ func (c *Client) LanderModify(formid string, modelreq string) (err error) {
 	req.Header.Set("Authorization", "Bearer "+c.token)
 
 	c.out("Body: %s\n", string(modelbody))
-	client := &http.Client{Timeout: time.Second * 10}
 	clientresp := NewResponse()
-	resp, err := client.Do(req)
+	resp, err := c.doWithTimeout(req, 10*time.Second)
 	if err != nil {
 		return &ClientError{RootCause: fmt.Errorf("error sending request: %v", err)}
 	}
@@ -130,9 +128,8 @@ func (c *Client) LanderDelete(formid string) (err error) {
 	// req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+c.token)
 
-	client := &http.Client{Timeout: time.Second * 10}
 	clientresp := NewResponse()
-	resp, err := client.Do(req)
+	resp, err := c.doWithTimeout(req, 10*time.Second)
 	if err != nil {
 		return &ClientError{RootCause: fmt.Errorf("error sending request: %v", err)}
 	}

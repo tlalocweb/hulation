@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"time"
 
 	"github.com/tlalocweb/hulation/handler"
@@ -13,8 +14,6 @@ import (
 )
 
 func (c *Client) FormCreate(modelreq string) (err error) {
-	//	url := fmt.Sprintf("%s://%s:%d%s/form/create", c.proto, c.host, c.port, c.path)
-
 	if c.token == "" {
 		c.errout("No token\n")
 		err = &ClientError{RootCause: fmt.Errorf("no token. use 'auth' command to get a token")}
@@ -65,9 +64,8 @@ func (c *Client) FormCreate(modelreq string) (err error) {
 	req.Header.Set("Authorization", "Bearer "+c.token)
 
 	c.out("Body: %s\n", string(modelbody))
-	client := &http.Client{Timeout: time.Second * 10}
 	clientresp := NewResponse()
-	resp, err := client.Do(req)
+	resp, err := c.doWithTimeout(req, 10*time.Second)
 	if err != nil {
 		return &ClientError{RootCause: fmt.Errorf("error sending request: %v", err)}
 	}
@@ -137,9 +135,8 @@ func (c *Client) FormModify(formid string, modelreq string) (err error) {
 	req.Header.Set("Authorization", "Bearer "+c.token)
 
 	c.out("Body: %s\n", string(modelbody))
-	client := &http.Client{Timeout: time.Second * 10}
 	clientresp := NewResponse()
-	resp, err := client.Do(req)
+	resp, err := c.doWithTimeout(req, 10*time.Second)
 	if err != nil {
 		return &ClientError{RootCause: fmt.Errorf("error sending request: %v", err)}
 	}
@@ -167,9 +164,8 @@ func (c *Client) FormDelete(formid string) (err error) {
 	// req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+c.token)
 
-	client := &http.Client{Timeout: time.Second * 10}
 	clientresp := NewResponse()
-	resp, err := client.Do(req)
+	resp, err := c.doWithTimeout(req, 10*time.Second)
 	if err != nil {
 		return &ClientError{RootCause: fmt.Errorf("error sending request: %v", err)}
 	}
@@ -188,10 +184,10 @@ func (c *Client) FormDelete(formid string) (err error) {
 }
 
 func (c *Client) FormSubmit(formsub []byte, formid string, hostid string) (resp *ClientResponse, err error) {
-	r := utils.FastRandString(8)
-	url := fmt.Sprintf("%s://%s:%d%s/v/sub/%s?h=%s&r=%s", c.proto, c.host, c.port, c.path, formid, hostid, r)
-	c.out("FormSubmit url: %s\n", url)
-	req, err := http.NewRequest("POST", url, bytes.NewBuffer(formsub))
+	query := url.Values{"h": {hostid}, "r": {utils.FastRandString(8)}}
+	endpoint := c.apiUrl + "/v/sub/" + formid + "?" + query.Encode()
+	c.out("FormSubmit url: %s\n", endpoint)
+	req, err := http.NewRequest("POST", endpoint, bytes.NewBuffer(formsub))
 	if err != nil {
 		c.errout("Error creating request: %s\n", err.Error())
 		err = &ClientError{RootCause: fmt.Errorf("error creating request: %s", err.Error())}
@@ -205,6 +201,7 @@ func (c *Client) FormSubmit(formsub []byte, formid string, hostid string) (resp 
 		err = &ClientError{RootCause: fmt.Errorf("error making http request: %s", err.Error())}
 		return
 	}
+	defer res.Body.Close()
 	resp.Finish(res.StatusCode, "", nil)
 	c.out("response: %d\n", res.StatusCode)
 	resBody, err := io.ReadAll(res.Body)

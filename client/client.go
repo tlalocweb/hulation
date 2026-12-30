@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/tlalocweb/hulation/handler"
-	"github.com/tlalocweb/hulation/utils"
 )
 
 type Client struct {
@@ -20,13 +19,8 @@ type Client struct {
 	NoisyErr   bool // set to true to error output to ErrOutFunc
 	httpClient *http.Client
 	managedTLS *tls.Config
-	// url breakdown
-	proto  string                            // protocol
-	host   string                            // host
-	port   int64                             // port
-	path   string                            // path
-	Output func(string, ...any) (int, error) // defaults to fmt.Printf
-	ErrOut func(string, ...any) (int, error) // defaults to fmt.Printf
+	Output     func(string, ...any) (int, error) // defaults to fmt.Printf
+	ErrOut     func(string, ...any) (int, error) // defaults to fmt.Printf
 
 	// gRPC client state (populated by DialGRPC). Nil until the caller
 	// opts into the gRPC path.
@@ -62,7 +56,6 @@ func NewClient(url string, token string) (c *Client) {
 		Output:     fmt.Printf,
 		ErrOut:     fmt.Printf,
 	}
-	c.proto, c.host, c.port, c.path = utils.GetURLPieces(url)
 	return
 }
 
@@ -81,6 +74,12 @@ func (c *Client) SetInsecure(insecure bool) {
 	} else {
 		c.httpClient = http.DefaultClient
 	}
+}
+
+func (c *Client) doWithTimeout(req *http.Request, timeout time.Duration) (*http.Response, error) {
+	client := *c.httpClient
+	client.Timeout = timeout
+	return client.Do(req)
 }
 
 func (c *Client) GetAPIUrl() string {

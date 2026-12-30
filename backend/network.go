@@ -5,8 +5,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/docker/docker/api/types/filters"
-	"github.com/docker/docker/api/types/network"
+	"github.com/moby/moby/client"
 	"github.com/tlalocweb/hulation/log"
 )
 
@@ -27,13 +26,13 @@ func (m *Manager) createNetwork(ctx context.Context, serverHost string) (string,
 	name := networkNameForServer(serverHost)
 
 	// Check if network already exists
-	networks, err := m.cli.NetworkList(ctx, network.ListOptions{
-		Filters: filters.NewArgs(filters.Arg("name", name)),
+	networks, err := m.cli.NetworkList(ctx, client.NetworkListOptions{
+		Filters: make(client.Filters).Add("name", name),
 	})
 	if err != nil {
 		return "", fmt.Errorf("failed to list networks: %w", err)
 	}
-	for _, n := range networks {
+	for _, n := range networks.Items {
 		if n.Name == name {
 			log.Infof("backend: reusing existing network %s (id=%s)", name, n.ID[:12])
 			return n.ID, nil
@@ -41,7 +40,7 @@ func (m *Manager) createNetwork(ctx context.Context, serverHost string) (string,
 	}
 
 	// Create a new bridge network
-	resp, err := m.cli.NetworkCreate(ctx, name, network.CreateOptions{
+	resp, err := m.cli.NetworkCreate(ctx, name, client.NetworkCreateOptions{
 		Driver: "bridge",
 		Labels: map[string]string{
 			"managed-by":  "hulation",
@@ -72,10 +71,10 @@ func (m *Manager) removeNetwork(ctx context.Context, serverHost string) error {
 
 	// Disconnect self first if we're in Docker
 	if m.inDocker && m.selfID != "" {
-		_ = m.cli.NetworkDisconnect(ctx, networkID, m.selfID, true)
+		_, _ = m.cli.NetworkDisconnect(ctx, networkID, client.NetworkDisconnectOptions{Container: m.selfID, Force: true})
 	}
 
-	err := m.cli.NetworkRemove(ctx, networkID)
+	_, err := m.cli.NetworkRemove(ctx, networkID, client.NetworkRemoveOptions{})
 	if err != nil {
 		return fmt.Errorf("failed to remove network %s: %w", name, err)
 	}
@@ -90,7 +89,7 @@ func (m *Manager) connectSelfToNetwork(ctx context.Context, networkID string) er
 		return nil
 	}
 
-	err := m.cli.NetworkConnect(ctx, networkID, m.selfID, nil)
+	_, err := m.cli.NetworkConnect(ctx, networkID, client.NetworkConnectOptions{Container: m.selfID})
 	if err != nil {
 		// Ignore "already connected" errors
 		if strings.Contains(err.Error(), "already exists") {

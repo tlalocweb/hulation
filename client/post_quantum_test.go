@@ -205,3 +205,73 @@ func TestPostQuantumClientRejectsOutOfScopeRequestsAndTrust(t *testing.T) {
 		t.Fatal("the redirect received a request")
 	}
 }
+
+func TestPostQuantumFormAndLanderRequestsUsePinnedTLS(t *testing.T) {
+	trusted, err := pki.GeneratePostQuantumCA("serving test", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := mldsa.GenerateKey(mldsa.MLDSA87())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const form = `{"name":"fixture","schema":"{}"}`
+	const lander = `{"name":"fixture"}`
+	for _, test := range []struct {
+		method, path  string
+		status        int
+		authenticated bool
+		send          func(*Client) error
+	}{
+		{"POST", "/api/form/create", http.StatusOK, true, func(c *Client) error { return c.FormCreate(form) }},
+		{"PATCH", "/api/form/fixture", http.StatusOK, true, func(c *Client) error { return c.FormModify("fixture", form) }},
+		{"DELETE", "/api/form/fixture", http.StatusOK, true, func(c *Client) error { return c.FormDelete("fixture") }},
+		{"POST", "/api/lander/create", http.StatusCreated, true, func(c *Client) error { _, err := c.LanderCreate(lander); return err }},
+		{"PATCH", "/api/lander/fixture", http.StatusOK, true, func(c *Client) error { return c.LanderModify("fixture", lander) }},
+		{"DELETE", "/api/lander/fixture", http.StatusOK, true, func(c *Client) error { return c.LanderDelete("fixture") }},
+		{"POST", "/v/sub/fixture", http.StatusOK, false, func(c *Client) error {
+			_, err := c.FormSubmit([]byte(`{}`), "fixture", "example&site")
+			return err
+		}},
+	} {
+		t.Run(test.method+test.path, func(t *testing.T) {
+			var requests atomic.Int32
+			server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests.Add(1)
+				if r.TLS.Version != tls.VersionTLS13 || r.TLS.CurveID != tls.X25519MLKEM768 || r.TLS.DidResume {
+					t.Error("request did not use the managed TLS profile")
+				}
+				if r.Method != test.method || r.URL.Path != "/site"+test.path {
+					t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+				}
+				if test.authenticated {
+					if r.Header.Get("Authorization") != "Bearer fixture-token" {
+						t.Error("request did not include the expected credential")
+					}
+				} else if r.Header.Get("Authorization") != "" || r.URL.Query().Get("h") != "example&site" || r.URL.Query().Get("r") == "" {
+					t.Error("unexpected submission credential or query")
+				}
+				w.WriteHeader(test.status)
+				_, _ = w.Write([]byte(`{"id":"fixture"}`))
+			}))
+			server.TLS = &tls.Config{
+				Certificates:     []tls.Certificate{issueServingIdentity(t, trusted, "127.0.0.1", key)},
+				MinVersion:       tls.VersionTLS13,
+				CurvePreferences: []tls.CurveID{tls.X25519MLKEM768},
+			}
+			server.StartTLS()
+			t.Cleanup(server.Close)
+			c, err := NewPostQuantumClient(server.URL+"/site", "fixture-token", trusted.CertPEM)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(c.GetHTTPClient().CloseIdleConnections)
+			if err := test.send(c); err != nil {
+				t.Fatal(err)
+			}
+			if requests.Load() != 1 {
+				t.Errorf("got %d requests, want 1", requests.Load())
+			}
+		})
+	}
+}

@@ -562,6 +562,7 @@ docker compose logs -f hula
 ### With Backend Containers
 
 When a server has `backends:` configured, Hulation manages Docker containers as backend services and reverse-proxies to them. This requires mounting the Docker socket.
+Managed backends and site builds require Docker Engine API 1.40 or newer.
 
 Example `config.yaml` with a backend:
 
