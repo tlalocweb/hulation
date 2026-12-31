@@ -54,7 +54,9 @@ func NewGateway(cfg *Config) (*Gateway, error) {
 	}
 
 	// Create ServeMux with custom options
-	mux := runtime.NewServeMux(cfg.MuxOptions...)
+	muxOptions := append([]runtime.ServeMuxOption(nil), cfg.MuxOptions...)
+	muxOptions = append(muxOptions, runtime.WithDisableHTTPMethodOverride())
+	mux := runtime.NewServeMux(muxOptions...)
 
 	gateway := &Gateway{
 		mux:        mux,
