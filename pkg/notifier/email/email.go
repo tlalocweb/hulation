@@ -18,12 +18,19 @@ import (
 
 // Backend implements notifier.Notifier against pkg/mailer.
 type Backend struct {
-	m *mailer.Mailer
+	m sender
 }
 
-// New constructs an email backend. A nil mailer is legal — Deliver
-// returns a single ErrNotConfigured entry in that case.
+type sender interface {
+	Send(context.Context, mailer.Message) error
+}
+
+// New constructs an email backend. An absent mailer reports ErrNotConfigured
+// for otherwise valid email content.
 func New(m *mailer.Mailer) *Backend {
+	if m == nil {
+		return &Backend{}
+	}
 	return &Backend{m: m}
 }
 
@@ -41,6 +48,15 @@ func (b *Backend) Deliver(ctx context.Context, env notifier.Envelope) ([]notifie
 		if r.Email == "" {
 			continue
 		}
+		if env.EmailSubject == "" || env.HTMLBody == "" {
+			out = append(out, notifier.ChannelResult{
+				Channel: notifier.ChannelEmail,
+				UserID:  r.UserID,
+				OK:      false,
+				Err:     mailer.ErrInvalidMessage,
+			})
+			continue
+		}
 		if b.m == nil {
 			out = append(out, notifier.ChannelResult{
 				Channel: notifier.ChannelEmail,
@@ -52,7 +68,7 @@ func (b *Backend) Deliver(ctx context.Context, env notifier.Envelope) ([]notifie
 		}
 		err := b.m.Send(ctx, mailer.Message{
 			To:      []string{r.Email},
-			Subject: env.Subject,
+			Subject: env.EmailSubject,
 			HTML:    env.HTMLBody,
 		})
 		res := notifier.ChannelResult{

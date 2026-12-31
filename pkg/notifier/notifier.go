@@ -75,11 +75,13 @@ type DeviceAddr struct {
 // payloads are separate because email wants HTML + a long subject
 // while push wants a 180-ish-char short-text body.
 type Envelope struct {
-	ID        string // caller-supplied; correlates with the source event
-	Subject   string
-	HTMLBody  string
-	ShortText string
-	Recipients []DeviceAddr
+	ID      string // caller-supplied; correlates with the source event
+	Subject string // push notification title
+	// EmailSubject and HTMLBody must be explicitly supplied for email delivery.
+	EmailSubject string // push notification title
+	HTMLBody     string
+	ShortText    string
+	Recipients   []DeviceAddr
 	// CustomData rides on the push payload alongside the user-visible
 	// alert. APNs embeds it verbatim at the JSON top level (next to
 	// `aps`); FCM JSON-stringifies each top-level value into the flat
