@@ -345,7 +345,9 @@ func NewServer(cfg *Config) (*Server, error) {
 	reflection.Register(grpcServer)
 
 	// Create grpc-gateway mux for REST
-	gatewayMux := runtime.NewServeMux(cfg.MuxOptions...)
+	muxOptions := append([]runtime.ServeMuxOption(nil), cfg.MuxOptions...)
+	muxOptions = append(muxOptions, runtime.WithDisableHTTPMethodOverride())
+	gatewayMux := runtime.NewServeMux(muxOptions...)
 
 	// Create server instance first (needed for selectCertificate method reference)
 	server := &Server{
