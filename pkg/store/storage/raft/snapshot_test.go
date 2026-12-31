@@ -115,6 +115,12 @@ func TestRaftStorage_SnapshotRestore_RoundTrip(t *testing.T) {
 		t.Fatalf("Reopen WaitLeader: %v", err)
 	}
 
+	// Election can finish before committed entries reach the local FSM.
+	// Wait for replay before checking the recovered snapshot and log keys.
+	if err := rs2.RaftForTest().Barrier(5 * time.Second).Error(); err != nil {
+		t.Fatalf("Reopen replay barrier: %v", err)
+	}
+
 	for k, want := range preSnap {
 		got, err := rs2.Get(context.Background(), k)
 		if err != nil {
