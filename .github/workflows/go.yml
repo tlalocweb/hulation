@@ -92,6 +92,10 @@ jobs:
     - name: Test
       run: cd hulation && go test ./... -count=1
 
+    - name: Test Raft storage with race checks
+      working-directory: hulation
+      run: go test -race ./pkg/store/storage/raft -count=1
+
     - name: Remove the ClickHouse test container and its volumes
       if: always()
       run: |
