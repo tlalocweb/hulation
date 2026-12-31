@@ -250,8 +250,8 @@ func preloadFastSubsystems(ctx context.Context, conf *config.Config) error {
 	// admin UI still works for preview flows.
 	m := mailer.New(conf.Mailer)
 	if conf.Mailer != nil && conf.Mailer.Configured() {
-		log.Infof("mailer: SMTP %s:%d from=%q starttls=%v",
-			conf.Mailer.Host, conf.Mailer.Port, conf.Mailer.From, conf.Mailer.StartTLS)
+		log.Infof("mailer: SMTP %s:%d from=%q (verified STARTTLS required)",
+			conf.Mailer.Host, conf.Mailer.Port, conf.Mailer.From)
 	} else {
 		log.Infof("mailer: not configured — scheduled reports render but will not send")
 	}

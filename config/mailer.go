@@ -11,7 +11,10 @@ package config
 //     username: hula@example.com
 //     password: "{{env:SMTP_PASSWORD}}"
 //     from: "Hula Analytics <hula@example.com>"
-//     starttls: true
+//
+// The provider must support verified STARTTLS. Plaintext delivery is disabled.
+// Set ca_file to trust a private provider authority, including ML-DSA-87.
+// Omitting ca_file uses system trust for external SMTP interoperability.
 
 type MailerConfig struct {
 	Host     string `yaml:"host,omitempty"`
@@ -19,7 +22,8 @@ type MailerConfig struct {
 	Username string `yaml:"username,omitempty"`
 	Password string `yaml:"password,omitempty"`
 	From     string `yaml:"from,omitempty"`
-	StartTLS bool   `yaml:"starttls,omitempty"`
+	// CAFile replaces system trust with the supplied provider CA bundle.
+	CAFile string `yaml:"ca_file,omitempty"`
 }
 
 // Configured reports whether the mailer block has the minimum
